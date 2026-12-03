@@ -181,15 +181,39 @@ database is full or empty.
 - [ ] Server-side lazy auto-seed: same middleware checks whether
       `Department` has any doc for this `orgId`; if not, runs the default
       seed for it before continuing. Idempotent under concurrent requests
-      via a unique `{ name, orgId }` index + upsert, not check-then-insert
+      via a unique `{ name, orgId }` index + upsert, not check-then-insert.
+      **Performance:** keep an in-process `Set<orgId>` of orgs already
+      confirmed seeded; only hit the database for an orgId the first time
+      it's seen by this server process, not on every request. The DB-level
+      upsert/unique-index remains the actual correctness guarantee for
+      concurrent first-requests — the in-memory Set is a fast-path for every
+      request after that, not a substitute for it.
 - [ ] Update `linkRecruit` (`auth/middleware.ts`) and `resolveRecruitId`
       (`sockets/index.ts`) to match `{ email, orgId: activeOrgId }`, not
       email alone
 - [ ] Socket.IO: same org check on handshake; rooms become
-      `org:<orgId>:recruit:<id>`; fix the two global `io.emit` calls in
-      `sockets/index.ts` to `io.to(`org:<orgId>`)...` (needs the task's
-      `orgId` available at emit time — `OrchestratorEmitter` call sites in
-      `orchestrator/run.ts` will need to pass it through)
+      `org:<orgId>:recruit:<id>`; org admins additionally join
+      `org:<orgId>:admins` on connect. Fix the two global `io.emit` calls in
+      `sockets/index.ts` per the within-org visibility rule below instead of
+      a flat `io.to(`org:<orgId>`)` broadcast (needs the task's `orgId` and
+      its visible-recruit set available at emit time — `OrchestratorEmitter`
+      call sites in `orchestrator/run.ts` will need to pass both through)
+- [ ] **Within-org event visibility** (new scope, not just cross-org
+      isolation): `org:admin` sees every event in their org; a regular
+      member sees events only for tasks where they are the creator, the
+      current assignee, or appear as `from`/`to` in any of that task's
+      `TaskEvent`s (covers "approved it" and any past hop, not just the
+      current one). Applies in two places:
+      - `GET /api/tasks/recent-events`: admins get an org-wide query as
+        before; non-admins first resolve their visible task-id set (tasks
+        they created or are currently assigned to, unioned with task ids
+        pulled from `TaskEvent.find({ from: recruitId })` /
+        `{ to: recruitId }`), then filter events to that set.
+      - Socket emits: `io.to([...])` targets an array of rooms —
+        `org:<orgId>:admins` plus one `org:<orgId>:recruit:<id>` room per
+        visible recruit for that specific task — computed the same way as
+        the HTTP path, not a separate implementation. Socket.IO dedupes
+        automatically for a client in more than one targeted room.
 - [ ] Replace `requireAdmin` to check `auth.orgRole === "org:admin"` instead
       of `publicMetadata.role`
 - [ ] Client: `<OrganizationSwitcher />` in the header; "create your
@@ -202,14 +226,20 @@ database is full or empty.
       rooms — never stays subscribed to the previous org's `recruit:<id>`
       room
 - [ ] Tests: two orgs, identical data, every route proven not to leak
-      across them; a query without `orgId` throws (in strict mode)
+      across them; a query without `orgId` throws (in strict mode); **within
+      one org**, a non-admin member only sees `recent-events` for tasks
+      they created/are assigned to/appear in, a second non-admin member
+      with no connection to those tasks sees none of them, and an
+      `org:admin` sees all of them
 - [ ] Manual: two browser profiles / two orgs, confirm recruits, tasks, and
       socket events never cross; **re-link the CMO recruit by signing in
       again with its seeded email** after the reset; **switch orgs in one
       browser profile and confirm the socket reconnects and stops receiving
-      the previous org's events**
-- **Time estimate: 2–3 hours** (the call-site sweep is the long pole, not
-  the schema changes).
+      the previous org's events**; confirm a non-admin's live feed doesn't
+      show another member's unrelated task activity within the same org
+- **Time estimate: 3–4 hours** (bumped from 2–3: the within-org visibility
+  rule touches both the REST backfill and the socket emit path, not just
+  the org-level scoping).
 
 ## Phase 2 — Role Contracts
 
