@@ -1,12 +1,16 @@
 import type { CallbackWithoutResultAndOptionalError, MongooseDefaultQueryMiddleware, Query, Schema } from "mongoose";
 
 /**
- * Commit 1 of 2 for the Phase 1 orgId rollout: WARN mode. Logs every query
- * missing an orgId filter instead of throwing, so every call site can be
- * found and fixed with the app still running. Commit 2 flips MODE to
- * "strict" once the warning count is zero and the test suite passes.
+ * Commit 2 of 2 for the Phase 1 orgId rollout: STRICT mode. Warn mode (see
+ * git history) found every unscoped call site by running the app, including
+ * one real gap neither the grep nor the code review caught:
+ * Recruit.find().populate("designation") issues its own internal
+ * Designation query keyed only by _id, bypassing the outer filter entirely
+ * — fixed with populate's `match` option. Verified clean (zero warnings)
+ * across a full two-org live session: org creation, lazy-seed, chat task
+ * creation through live Gemini, every admin page, and org switching.
  */
-const MODE: "warn" | "strict" = "warn";
+const MODE: "warn" | "strict" = "strict";
 
 const QUERY_HOOKS: MongooseDefaultQueryMiddleware[] = [
   "find",
