@@ -278,6 +278,16 @@ plugin to strict mode.
 
 ## Phase 2 — Role Contracts
 
+Split into three sub-phases per V2.md's own guardrail ("if a phase grows
+beyond its scope, stop and propose a split") — the original single-phase
+scope bundled a data model, a behavioral-enforcement feature (the
+`askWhen` conversational loop is a real feature, not a guardrail: new
+agent action type, new `TaskEvent` action, chat UI changes, a new resume
+path), and tooling that depends on both existing first. Stop and report
+after each, same cadence as the phase boundaries so far.
+
+### Phase 2a — Contract model, prompt compilation, authority migration
+
 - [ ] `RoleContract` model: versioned (new version on edit, never mutate a
       published version in place), one per designation, org-scoped
 - [ ] Pure `compileSystemPrompt(contract, position, task)` with snapshot
@@ -288,24 +298,45 @@ plugin to strict mode.
       `authority.ts`/`route.ts`/`validate.ts` and the 31 existing tests stay
       as they are — they already take a plain authority object, not a
       `Designation` document. If most of those tests end up needing edits
-      anyway, stop and report why before continuing.
-- [ ] Output guard: zod-from-JSON-Schema validation of deliverables, one
-      retry with the validation error then escalate; `allowedTools`
-      enforcement (needs Phase 4's tool registry to exist as a stub, even if
-      Phase 4 itself hasn't started — a minimal `{id: "llm.generate"}` stub
-      is enough for Phase 2's output guard to have something to check
-      against); `askWhen` → return the task to the requester as a chat
-      question instead of guessing
-- [ ] Admin contract editor with live compiled-prompt preview + version
-      history
+      anyway, stop and report why before continuing. Fallback: a
+      designation with no `RoleContract` yet keeps using its own
+      `Designation.authority`, so this doesn't break any designation that
+      hasn't been given a contract.
 - [ ] Seed contracts: CMO, Marketing Manager, Content Writer, Designer,
       Ads Specialist (new designation + recruit)
+- [ ] Verify live: a seeded agent's actual compiled system prompt reflects
+      its contract, and the authority migration doesn't change any
+      existing demo behavior
+- **Time estimate: 1.5–2 hours.**
+
+### Phase 2b — Output guard + askWhen conversational loop
+
+- [ ] Output guard: zod-from-JSON-Schema validation of deliverables, one
+      retry with the validation error then escalate with reason "invalid
+      output"
+- [ ] `allowedTools` enforcement + `BLOCKED` TaskEvent action — infra only;
+      inert until Phase 4 gives agents an actual tool-calling surface, but
+      built now per V2.md so Phase 4 has something to plug into
+- [ ] `askWhen`: new `ask` agent action, new `ASKED` TaskEvent action,
+      routes the task back to the requester as a question; new
+      `resumeFromHuman` answer path that appends the answer and resumes
+      the *same* agent (not a fresh routing decision); chat UI shows a
+      free-text answer box instead of Approve/Reject/Delegate when a task
+      is awaiting an answer rather than an approval
+- [ ] Tests: output guard retry-then-escalate, a blocked tool call logs a
+      `BLOCKED` event, an `ask` round-trip resumes the original agent with
+      the answer
+- **Time estimate: 2–2.5 hours** — the `askWhen` loop is the long pole.
+
+### Phase 2c — Admin UI + eval harness
+
+- [ ] Admin contract editor with live compiled-prompt preview + version
+      history
 - [ ] Eval harness (`npm run eval`): scenario files, mock by default,
       `--live` flag, pass/fail table
 - [ ] ≥3 scenarios per seeded role incl. one adversarial per role; all pass
       in mock; one `--live` run reported in this file
-- **Time estimate: 3–4 hours**, mostly the contract model + output guard +
-  eval harness; the admin UI and seed content are comparatively quick.
+- **Time estimate: 1.5–2 hours.**
 
 ## Phase 3 — Playbooks and subtasks
 
