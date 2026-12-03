@@ -12,6 +12,7 @@ import type { DesignationPlain, RecruitPlain } from "./types.js";
 import { validateAgentAction } from "./validate.js";
 import { getActiveAuthorityByDesignation, getActiveContract } from "./roleContracts.js";
 import { compileSystemPrompt } from "./compileSystemPrompt.js";
+import { validateOutput } from "./outputGuard.js";
 
 interface TaskPayload {
   category: string;
@@ -21,6 +22,8 @@ interface TaskPayload {
   summary: string;
   approved: boolean;
   output?: string;
+  /** Set while a task is routed back to its requester for a clarifying answer. */
+  awaitingQuestion?: string;
 }
 
 function getPayload(task: HydratedDocument<TaskDoc>): TaskPayload | null {
@@ -175,6 +178,31 @@ async function escalateToTopOfChain(task: HydratedDocument<TaskDoc>, fromRecruit
   );
 }
 
+/**
+ * Routes the task back to its original requester with a clarifying
+ * question, rather than letting the agent guess. The requester is always
+ * task.createdBy — not necessarily whoever is above the asking agent in the
+ * hierarchy — since a question belongs to whoever asked for the work.
+ */
+async function handleAsk(
+  task: HydratedDocument<TaskDoc>,
+  recruit: RecruitPlain,
+  questionText: string,
+  emitter: OrchestratorEmitter
+): Promise<void> {
+  const orgId = task.orgId;
+  const payload = getPayload(task);
+  if (payload) {
+    payload.awaitingQuestion = questionText;
+    task.payload = payload;
+  }
+  task.currentAssignee = task.createdBy;
+  task.status = "AWAITING_HUMAN";
+  await task.save();
+  await emitter.taskUpdated(task);
+  await logEvent(orgId, task._id, "ASKED", recruit.id, task.createdBy.toString(), questionText, emitter);
+}
+
 export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter: OrchestratorEmitter = noopEmitter): Promise<void> {
   const orgId = task.orgId;
   const allDesignations = await loadAllDesignations(orgId);
@@ -198,46 +226,93 @@ export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter
     const directReports = getDirectReports(designation, allDesignations);
 
     const contract = await getActiveContract(orgId, designation.id);
-    const systemPrompt = contract
-      ? compileSystemPrompt(
-          contract,
-          {
-            designationTitle: designation.title,
-            boss: bossDesignation ? { title: bossDesignation.title } : null,
-            directReports: directReports.map((d) => ({ title: d.title })),
-          },
-          {
-            title: task.title,
-            description: task.description,
-            category: payload.category,
-            estimatedBudget: payload.estimatedBudget,
-            approved: payload.approved,
-          }
-        )
-      : undefined;
+    const deliverable = contract?.deliverables?.[0];
+    const context = { category: payload.category, estimatedBudget: payload.estimatedBudget, approved: payload.approved };
 
-    const rawAction = await getLlmProvider(recruit.provider).act({
-      designationTitle: designation.title,
-      basePrompt: designation.basePrompt,
-      personaPrompt: recruit.personaPrompt,
-      authority: designation.authority,
-      boss: bossDesignation ? { designationId: bossDesignation.id, title: bossDesignation.title } : null,
-      directReports: directReports.map((d) => ({ designationId: d.id, title: d.title })),
-      task: {
-        title: task.title,
-        description: task.description,
-        category: payload.category,
-        estimatedBudget: payload.estimatedBudget,
-        approved: payload.approved,
-      },
-      systemPrompt,
-    });
+    const callAgent = (retryContext?: { previousOutput: string; validationError: string }) => {
+      const basePrompt = contract
+        ? compileSystemPrompt(
+            contract,
+            {
+              designationTitle: designation.title,
+              boss: bossDesignation ? { title: bossDesignation.title } : null,
+              directReports: directReports.map((d) => ({ title: d.title })),
+            },
+            {
+              title: task.title,
+              description: task.description,
+              category: payload.category,
+              estimatedBudget: payload.estimatedBudget,
+              approved: payload.approved,
+            }
+          )
+        : undefined;
+      const systemPrompt =
+        basePrompt && retryContext
+          ? `${basePrompt}\n\n# Your previous attempt was invalid\nPrevious output: ${retryContext.previousOutput}\nValidation error: ${retryContext.validationError}\nTry again, following the output schema exactly.`
+          : basePrompt;
 
-    const outcome = validateAgentAction(rawAction, designation, allDesignations, {
-      category: payload.category,
-      estimatedBudget: payload.estimatedBudget,
-      approved: payload.approved,
-    });
+      return getLlmProvider(recruit.provider).act({
+        designationTitle: designation.title,
+        basePrompt: designation.basePrompt,
+        personaPrompt: recruit.personaPrompt,
+        authority: designation.authority,
+        boss: bossDesignation ? { designationId: bossDesignation.id, title: bossDesignation.title } : null,
+        directReports: directReports.map((d) => ({ designationId: d.id, title: d.title })),
+        task: {
+          title: task.title,
+          description: task.description,
+          category: payload.category,
+          estimatedBudget: payload.estimatedBudget,
+          approved: payload.approved,
+        },
+        systemPrompt,
+        deliverables: contract?.deliverables?.map((d) => ({ name: d.name, outputSchema: d.outputSchema })),
+        retryContext,
+      });
+    };
+
+    const rawAction = await callAgent();
+    let outcome = validateAgentAction(rawAction, designation, allDesignations, context);
+
+    if (outcome.action.action === "ask") {
+      await handleAsk(task, recruit, outcome.action.question ?? outcome.action.reasoning, emitter);
+      return;
+    }
+
+    if (outcome.action.action === "decide") {
+      const validation = validateOutput(outcome.action.output, deliverable);
+
+      if (!validation.valid) {
+        const retryRawAction = await callAgent({ previousOutput: outcome.action.output ?? "", validationError: validation.error! });
+        const retryOutcome = validateAgentAction(retryRawAction, designation, allDesignations, context);
+
+        if (retryOutcome.action.action === "ask") {
+          await handleAsk(task, recruit, retryOutcome.action.question ?? retryOutcome.action.reasoning, emitter);
+          return;
+        }
+
+        if (retryOutcome.action.action === "decide") {
+          const retryValidation = validateOutput(retryOutcome.action.output, deliverable);
+          outcome = retryValidation.valid
+            ? retryOutcome
+            : validateAgentAction(
+                {
+                  action: "escalate",
+                  targetDesignationId: bossDesignation?.id,
+                  reasoning: `Invalid output after one retry: ${retryValidation.error}`,
+                },
+                designation,
+                allDesignations,
+                context
+              );
+        } else {
+          // The agent changed its mind on retry (delegate/escalate instead
+          // of fixing its output) — let that stand rather than forcing it.
+          outcome = retryOutcome;
+        }
+      }
+    }
 
     const reasoning = outcome.wasOverridden
       ? `${outcome.action.reasoning} (overridden: ${outcome.overrideReason})`

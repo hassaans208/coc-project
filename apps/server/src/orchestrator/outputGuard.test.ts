@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shapeToZod, validateOutput } from "./outputGuard.js";
+import { generateSampleFromShape, shapeToZod, validateOutput } from "./outputGuard.js";
 import type { DeliverablePlain } from "./roleContractTypes.js";
 
 const adVariantsDeliverable: DeliverablePlain = {
@@ -41,6 +41,14 @@ describe("shapeToZod", () => {
       }).success
     ).toBe(true);
     expect(schema.safeParse({ variants: "not an array" }).success).toBe(false);
+  });
+});
+
+describe("generateSampleFromShape + shapeToZod round trip", () => {
+  it("a generated sample always validates against its own schema — this is what keeps mock mode consistent", () => {
+    const sample = generateSampleFromShape(adVariantsDeliverable.outputSchema);
+    const schema = shapeToZod(adVariantsDeliverable.outputSchema);
+    expect(schema.safeParse(sample).success).toBe(true);
   });
 });
 

@@ -1,4 +1,19 @@
 import type { ActInput, AgentAction, ClassifyInput, ClassifyResult, LlmProvider } from "./types.js";
+import { generateSampleFromShape } from "../orchestrator/outputGuard.js";
+
+/**
+ * A mock "decide" must produce output that actually passes the output
+ * guard — a narrative string would fail validation against any contract
+ * that declares a deliverable (every seeded role does, after Phase 2a),
+ * turning every mock decision into a spurious retry-then-escalate. A
+ * designation with no declared deliverable keeps the old plain-string
+ * behavior, since there's nothing to validate against anyway.
+ */
+function buildMockOutput(input: ActInput): string {
+  const deliverable = input.deliverables?.[0];
+  if (!deliverable) return `Handled: ${input.task.title}`;
+  return JSON.stringify(generateSampleFromShape(deliverable.outputSchema));
+}
 
 /**
  * Deterministic canned decisions — no network calls. Used when LLM_MODE=mock
@@ -34,7 +49,7 @@ export const mockProvider: LlmProvider = {
       return {
         action: "decide",
         reasoning: "Within my authority and budget; handling directly.",
-        output: `Handled: ${input.task.title}`,
+        output: buildMockOutput(input),
       };
     }
 
@@ -58,7 +73,7 @@ export const mockProvider: LlmProvider = {
     return {
       action: "decide",
       reasoning: "No further hop possible; deciding.",
-      output: `Handled: ${input.task.title}`,
+      output: buildMockOutput(input),
     };
   },
 };

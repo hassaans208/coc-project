@@ -28,6 +28,30 @@ export function shapeToZod(shape: unknown): z.ZodType {
   return z.unknown();
 }
 
+/**
+ * The counterpart to shapeToZod: produces a plausible sample value matching
+ * the shape rather than a validator for one. Used by mock.ts so a mock
+ * "decide" always produces schema-conformant output — without this, mock
+ * mode's narrative-string output would fail validation against every
+ * contract that declares a deliverable (which, after Phase 2a, is all of
+ * them), turning every mock decision into a spurious escalation.
+ */
+export function generateSampleFromShape(shape: unknown): unknown {
+  if (shape === "string") return "example";
+  if (shape === "number") return 0;
+  if (shape === "boolean") return true;
+
+  if (Array.isArray(shape)) {
+    return shape.length > 0 ? [generateSampleFromShape(shape[0])] : [];
+  }
+
+  if (shape && typeof shape === "object") {
+    return Object.fromEntries(Object.entries(shape).map(([key, value]) => [key, generateSampleFromShape(value)]));
+  }
+
+  return null;
+}
+
 export interface OutputValidationResult {
   valid: boolean;
   parsed?: unknown;
