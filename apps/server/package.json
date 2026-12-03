@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "seed": "tsx src/seed.ts",
+    "reset-for-v2": "tsx src/reset-for-v2.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "build": "tsc -p tsconfig.json",
