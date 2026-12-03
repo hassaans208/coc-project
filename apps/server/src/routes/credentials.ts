@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { linkRecruit, requireAdmin, requireApiAuth } from "../auth/middleware.js";
+import { linkRecruit, requireAdmin, requireApiAuth, requireOrg } from "../auth/middleware.js";
 import { validateProviderKey } from "../llm/validateKey.js";
 import { ApiCredential, Recruit } from "../models/index.js";
 import { encryptSecret } from "../security/crypto.js";
@@ -13,7 +13,7 @@ const createSchema = z.object({
 
 export function credentialsRouter(): Router {
   const router = Router();
-  router.use(requireApiAuth, linkRecruit, requireAdmin);
+  router.use(requireApiAuth, requireOrg, linkRecruit, requireAdmin);
 
   router.get("/", async (_req, res, next) => {
     try {

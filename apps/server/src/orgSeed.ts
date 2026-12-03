@@ -1,0 +1,130 @@
+import mongoose from "mongoose";
+import { Department, Designation, Recruit } from "./models/index.js";
+
+/**
+ * Seeds the default Marketing department/hierarchy for one org. Safe to call
+ * concurrently for the same brand-new org: wrapped in a transaction backed
+ * by the {orgId, name} unique index on Department. If the transaction fails
+ * for *any* reason — a plain duplicate-key error, or a TransientTransactionError
+ * from two sessions racing on the same new org (observed under concurrent
+ * load in testing; withTransaction's own retry doesn't always absorb it) —
+ * the recovery is the same: check whether the department exists now. If it
+ * does, someone else won the race and this call is a no-op. If it still
+ * doesn't, the failure was real and gets rethrown.
+ */
+export async function seedOrgDefaults(orgId: string, cmoEmail: string): Promise<"seeded" | "already-seeded"> {
+  const existing = await Department.findOne({ orgId });
+  if (existing) return "already-seeded";
+
+  const session = await mongoose.startSession();
+
+  try {
+    await session.withTransaction(async () => {
+      const [marketing] = await Department.create([{ orgId, name: "Marketing" }], { session });
+
+      const [cmoDesignation] = await Designation.create(
+        [
+          {
+            orgId,
+            title: "Chief Marketing Officer",
+            department: marketing._id,
+            parent: null,
+            authority: { maxBudget: 1_000_000, canDecide: ["campaign", "budget_approval", "campaign_strategy"] },
+            basePrompt:
+              "You are the Chief Marketing Officer. You own final budget sign-off and brand strategy for the Marketing department.",
+          },
+        ],
+        { session }
+      );
+
+      const [managerDesignation] = await Designation.create(
+        [
+          {
+            orgId,
+            title: "Marketing Manager",
+            department: marketing._id,
+            parent: cmoDesignation._id,
+            authority: { maxBudget: 2_000, canDecide: ["campaign", "campaign_execution", "content_approval"] },
+            basePrompt:
+              "You are the Marketing Manager. You plan and execute campaigns within your budget, and route content work to your writer and designer. Anything over your budget authority must be escalated to the CMO.",
+          },
+        ],
+        { session }
+      );
+
+      const [writerDesignation] = await Designation.create(
+        [
+          {
+            orgId,
+            title: "Content Writer",
+            department: marketing._id,
+            parent: managerDesignation._id,
+            authority: { maxBudget: 500, canDecide: ["content_draft"] },
+            basePrompt: "You are the Content Writer. You draft copy and campaign content assigned to you by the Marketing Manager.",
+          },
+        ],
+        { session }
+      );
+
+      const [designerDesignation] = await Designation.create(
+        [
+          {
+            orgId,
+            title: "Designer",
+            department: marketing._id,
+            parent: managerDesignation._id,
+            authority: { maxBudget: 500, canDecide: ["design_draft"] },
+            basePrompt: "You are the Designer. You produce visual assets assigned to you by the Marketing Manager.",
+          },
+        ],
+        { session }
+      );
+
+      const geminiModel = process.env.GEMINI_MODEL;
+
+      await Recruit.create(
+        [
+          { orgId, type: "HUMAN", name: "CMO", email: cmoEmail, designation: cmoDesignation._id },
+          {
+            orgId,
+            type: "AGENT",
+            name: "Marketing Manager Agent",
+            email: `marketing-manager@agents.${orgId}.local`,
+            designation: managerDesignation._id,
+            provider: "google",
+            model: geminiModel,
+            personaPrompt: "You are decisive, budget-conscious, and quick to delegate routine work.",
+          },
+          {
+            orgId,
+            type: "AGENT",
+            name: "Content Writer Agent",
+            email: `content-writer@agents.${orgId}.local`,
+            designation: writerDesignation._id,
+            provider: "google",
+            model: geminiModel,
+            personaPrompt: "You write clear, on-brand marketing copy.",
+          },
+          {
+            orgId,
+            type: "AGENT",
+            name: "Designer Agent",
+            email: `designer@agents.${orgId}.local`,
+            designation: designerDesignation._id,
+            provider: "google",
+            model: geminiModel,
+            personaPrompt: "You produce concise visual direction for campaigns.",
+          },
+        ],
+        { session, ordered: true }
+      );
+    });
+    return "seeded";
+  } catch (err) {
+    const nowExists = await Department.findOne({ orgId });
+    if (nowExists) return "already-seeded";
+    throw err;
+  } finally {
+    await session.endSession();
+  }
+}

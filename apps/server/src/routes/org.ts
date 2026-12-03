@@ -1,10 +1,10 @@
 import { Router } from "express";
-import { linkRecruit, requireApiAuth } from "../auth/middleware.js";
+import { linkRecruit, requireApiAuth, requireOrg } from "../auth/middleware.js";
 import { Department, Designation, Recruit } from "../models/index.js";
 
 export function orgRouter(): Router {
   const router = Router();
-  router.use(requireApiAuth, linkRecruit);
+  router.use(requireApiAuth, requireOrg, linkRecruit);
 
   router.get("/departments", async (_req, res, next) => {
     try {

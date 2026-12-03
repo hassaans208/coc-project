@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { linkRecruit, requireApiAuth } from "../auth/middleware.js";
+import { linkRecruit, requireApiAuth, requireOrg } from "../auth/middleware.js";
 import { Task, TaskEvent } from "../models/index.js";
 import type { OrchestratorEmitter } from "../orchestrator/emitter.js";
 import { createTask, resumeFromHuman } from "../orchestrator/run.js";
@@ -17,7 +17,7 @@ const decisionSchema = z.object({
 
 export function tasksRouter(emitter: OrchestratorEmitter): Router {
   const router = Router();
-  router.use(requireApiAuth, linkRecruit);
+  router.use(requireApiAuth, requireOrg, linkRecruit);
 
   router.get("/", async (req, res, next) => {
     try {

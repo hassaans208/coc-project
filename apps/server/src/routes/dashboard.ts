@@ -1,10 +1,10 @@
 import { Router } from "express";
-import { linkRecruit, requireAdmin, requireApiAuth } from "../auth/middleware.js";
+import { linkRecruit, requireAdmin, requireApiAuth, requireOrg } from "../auth/middleware.js";
 import { Recruit, Task, TaskEvent } from "../models/index.js";
 
 export function dashboardRouter(): Router {
   const router = Router();
-  router.use(requireApiAuth, linkRecruit, requireAdmin);
+  router.use(requireApiAuth, requireOrg, linkRecruit, requireAdmin);
 
   router.get("/", async (_req, res, next) => {
     try {

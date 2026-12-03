@@ -5,6 +5,8 @@ declare global {
   namespace Express {
     interface Request {
       recruit?: HydratedDocument<RecruitDoc>;
+      orgId?: string;
+      orgRole?: string;
     }
   }
 }

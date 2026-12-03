@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { linkRecruit, requireAdmin, requireApiAuth } from "../auth/middleware.js";
+import { linkRecruit, requireAdmin, requireApiAuth, requireOrg } from "../auth/middleware.js";
 import { getDepth } from "../orchestrator/authority.js";
 import { toPlainDesignation } from "../orchestrator/converters.js";
 import { validateProviderKey } from "../llm/validateKey.js";
@@ -36,7 +36,7 @@ const createRecruitSchema = z.discriminatedUnion("type", [humanSchema, agentSche
 
 export function recruitsRouter(): Router {
   const router = Router();
-  router.use(requireApiAuth, linkRecruit, requireAdmin);
+  router.use(requireApiAuth, requireOrg, linkRecruit, requireAdmin);
 
   router.get("/", async (req, res, next) => {
     try {
