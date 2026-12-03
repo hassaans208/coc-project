@@ -1,4 +1,4 @@
-import { useUser } from "@clerk/clerk-react";
+import { useAuth } from "@clerk/clerk-react";
 import { NavLink, Outlet } from "react-router-dom";
 
 function AdminTab({ to, label }: { to: string; label: string }) {
@@ -16,11 +16,11 @@ function AdminTab({ to, label }: { to: string; label: string }) {
 }
 
 export default function AdminLayout() {
-  const { user, isLoaded } = useUser();
+  const { orgRole, isLoaded } = useAuth();
 
   if (!isLoaded) return null;
 
-  const isAdmin = user?.publicMetadata?.role === "admin";
+  const isAdmin = orgRole === "org:admin";
   if (!isAdmin) {
     return (
       <div className="h-[calc(100vh-49px)] flex items-center justify-center text-slate-400">
