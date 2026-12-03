@@ -1,4 +1,4 @@
-import { useAuth } from "@clerk/clerk-react";
+import { useAuth, useOrganization } from "@clerk/clerk-react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Socket } from "socket.io-client";
 import { apiRequest } from "../lib/api.ts";
@@ -50,6 +50,7 @@ const AppDataContext = createContext<AppDataValue | null>(null);
 
 export function AppDataProvider({ children }: { children: ReactNode }) {
   const { getToken } = useAuth();
+  const { organization } = useOrganization();
   const [socket, setSocket] = useState<Socket | null>(null);
   const [recruits, setRecruits] = useState<Map<string, RecruitSummary>>(new Map());
   const [events, setEvents] = useState<TaskEventRecord[]>([]);
@@ -65,6 +66,14 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
+
+    // Switching the active org (via <OrganizationSwitcher />) means a fresh
+    // token with a new org_id claim — reconnect the socket under it rather
+    // than staying subscribed to the previous org's rooms, and drop any
+    // state from the org we just left so nothing bleeds across the switch.
+    setRecruits(new Map());
+    setEvents([]);
+    setMyTasks([]);
 
     (async () => {
       const token = await getToken();
@@ -97,7 +106,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [organization?.id]);
 
   const recruitName = (id: string | null | undefined): string => {
     if (!id) return "—";

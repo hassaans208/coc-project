@@ -1,4 +1,5 @@
-import { SignedIn, SignedOut, SignInButton, UserButton, useUser } from "@clerk/clerk-react";
+import { CreateOrganization, OrganizationSwitcher, SignedIn, SignedOut, SignInButton, UserButton, useAuth } from "@clerk/clerk-react";
+import type { ReactNode } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
 import { AppDataProvider } from "./context/AppDataContext.tsx";
 import ChatPage from "./pages/ChatPage.tsx";
@@ -25,8 +26,8 @@ function NavTab({ to, label }: { to: string; label: string }) {
 }
 
 function AppShell() {
-  const { user } = useUser();
-  const isAdmin = user?.publicMetadata?.role === "admin";
+  const { orgRole } = useAuth();
+  const isAdmin = orgRole === "org:admin";
 
   return (
     <div className="flex h-screen flex-col bg-slate-950 text-slate-100">
@@ -38,7 +39,13 @@ function AppShell() {
           <NavTab to="/timeline" label="Timeline" />
           {isAdmin && <NavTab to="/admin" label="Admin" />}
         </div>
-        <UserButton />
+        <div className="flex items-center gap-3">
+          <OrganizationSwitcher
+            hidePersonal
+            appearance={{ elements: { organizationSwitcherTrigger: "text-slate-100" } }}
+          />
+          <UserButton />
+        </div>
       </header>
       <main className="flex-1 min-h-0 overflow-hidden">
         <Routes>
@@ -58,6 +65,25 @@ function AppShell() {
   );
 }
 
+function RequireOrganization({ children }: { children: ReactNode }) {
+  const { orgId, isLoaded } = useAuth();
+
+  if (!isLoaded) return null;
+
+  if (!orgId) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-slate-950 text-slate-100">
+        <div className="text-center space-y-4">
+          <p className="text-slate-400">Create your company to get started.</p>
+          <CreateOrganization />
+        </div>
+      </div>
+    );
+  }
+
+  return <>{children}</>;
+}
+
 export default function App() {
   return (
     <>
@@ -67,9 +93,11 @@ export default function App() {
         </div>
       </SignedOut>
       <SignedIn>
-        <AppDataProvider>
-          <AppShell />
-        </AppDataProvider>
+        <RequireOrganization>
+          <AppDataProvider>
+            <AppShell />
+          </AppDataProvider>
+        </RequireOrganization>
       </SignedIn>
     </>
   );
