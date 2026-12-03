@@ -193,8 +193,11 @@ async function handleAsk(
   const orgId = task.orgId;
   const payload = getPayload(task);
   if (payload) {
-    payload.awaitingQuestion = questionText;
-    task.payload = payload;
+    // Mongoose's Mixed type doesn't reliably detect in-place mutation of the
+    // same object reference — always assign a new object so task.save()
+    // actually persists the change (confirmed by a test that re-fetched the
+    // task from the DB and found the mutated field missing).
+    task.payload = { ...payload, awaitingQuestion: questionText };
   }
   task.currentAssignee = task.createdBy;
   task.status = "AWAITING_HUMAN";
@@ -320,8 +323,7 @@ export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter
 
     if (outcome.action.action === "decide") {
       task.status = "DONE";
-      payload.output = outcome.action.output;
-      task.payload = payload;
+      task.payload = { ...payload, output: outcome.action.output };
       await task.save();
       await emitter.taskUpdated(task);
       await logEvent(orgId, task._id, "DECIDED", recruit.id, null, reasoning, emitter);
@@ -399,10 +401,11 @@ export async function resumeFromHuman(
 
     const payload = getPayload(task);
     if (payload) {
-      // Append rather than overwrite, so the asking agent's next act() call
-      // sees both the original request and the answer as context.
-      payload.awaitingQuestion = undefined;
-      task.payload = payload;
+      // The Q&A pair goes into the task description so the asking agent's
+      // next act() call sees it as context; here we just clear the pending
+      // flag. New object reference, not an in-place mutation — see the
+      // Mixed-type note in handleAsk above.
+      task.payload = { ...payload, awaitingQuestion: undefined };
     }
     task.description = `${task.description}\n\nQ: ${lastAsk.reasoning}\nA: ${decision.reasoning}`;
     task.currentAssignee = askingRecruit._id;
@@ -419,10 +422,11 @@ export async function resumeFromHuman(
 
   if (decision.type === "APPROVE") {
     const payload = getPayload(task);
-    if (payload) {
-      payload.approved = true;
-      task.payload = payload;
-    }
+    // Everything below derives the next task.payload from this one
+    // approved-true snapshot, not from re-reading task.payload — avoids
+    // silently reverting the approval if a later branch also touches payload.
+    const approvedPayload = payload ? { ...payload, approved: true } : undefined;
+    if (approvedPayload) task.payload = approvedPayload;
 
     const lastEscalation = await TaskEvent.findOne({ orgId, task: task._id, action: "ESCALATED", to: humanRecruitDoc._id }).sort({
       createdAt: -1,
@@ -444,8 +448,7 @@ export async function resumeFromHuman(
     }
 
     task.status = "DONE";
-    if (payload) payload.output = decision.reasoning;
-    task.payload = payload ?? task.payload;
+    if (approvedPayload) task.payload = { ...approvedPayload, output: decision.reasoning };
     await task.save();
     await emitter.taskUpdated(task);
     await logEvent(orgId, task._id, "APPROVED", humanRecruit.id, null, decision.reasoning, emitter);
