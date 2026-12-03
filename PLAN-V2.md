@@ -360,33 +360,51 @@ after each, same cadence as the phase boundaries so far.
   in `resumeFromHuman`'s APPROVE fallback that re-derived from the stale
   original `payload` instead of the already-approved snapshot (would have
   silently reverted `approved: true` on save). Commit `67fa0fd`.
-- [x] Verify live, against real Gemini in the browser (Demo's
-      Organization): sent several genuinely ambiguous briefs (no stated
-      audience/channel) directly to the Content Writer; in every case the
-      live model chose to proceed with a reasonable default and produce
-      valid schema-conforming output rather than invoke `ask` — even when
-      explicitly told "ask me before writing anything" it narrated
-      "I will handle this myself by asking clarifying questions" but still
-      emitted a `decide` action with real output. This is a model
-      preference, not a code defect: the output guard correctly validated
-      the result every time, and a `$5,000` campaign with no stated budget
-      was correctly escalated CMO-ward when the classifier's own budget
-      estimate exceeded the Marketing Manager's authority. Since live
-      Gemini wouldn't organically trigger `ask`, the `ask`→`answer` REST
-      and UI path (not exercised by the server-side integration test,
-      which calls `resumeFromHuman` directly) was verified by seeding a
-      task straight into `AWAITING_HUMAN` with `payload.awaitingQuestion`
-      set and a matching `ASKED` TaskEvent, then driving the rest through
-      the real browser: `InboxPage` correctly rendered the amber
-      "An agent is asking" box instead of the approval buttons; submitting
-      an answer hit the real `POST /api/tasks/:id/answer` route, which
-      found the matching `ASKED` event, resumed the Content Writer with
-      the answer appended to the description, made a real Gemini call,
-      passed output validation, and completed the task — confirmed by the
-      task disappearing from the inbox and the chat timeline showing
-      `asked` → `answered, returned to` → `decided` in order. Seed/cleanup
-      scripts were scratch files outside the repo tree, removed after use;
-      `git status` confirmed clean before and after.
+- [x] Verify live, against real Gemini in the browser — **first attempt was
+      against the wrong org and its conclusion was wrong; corrected below.**
+      The first round of live testing used "Demo's Organization" (the
+      original V1 demo org). Several genuinely ambiguous briefs were sent to
+      its Content Writer, and in every case the model proceeded with a
+      default instead of asking — initially logged here as "a model
+      preference, not a code defect." That conclusion was wrong, and the
+      `ask`→`answer` REST/UI path was instead verified indirectly, by
+      seeding a task straight into `AWAITING_HUMAN`. **While building the
+      Phase 2c eval harness** (inspecting `gemini.ts` directly), found the
+      real cause: `seedOrgDefaults` only runs for brand-new orgs — it
+      no-ops if a `Department` already exists — so "Demo's Organization",
+      seeded under V1 before Phase 2a existed, has **zero `RoleContract`
+      documents and no Ads Specialist designation**. `getActiveContract`
+      returned `null` for every designation in it, so `run.ts` never built
+      a `systemPrompt` (the model never saw any `askWhen` guidance at all)
+      and `deliverables` was always empty (the output guard had nothing to
+      validate against — every "pass" was vacuous). On top of that,
+      `gemini.ts`'s `actSchema` — the zod schema literally passed to
+      `generateObject` — only allowed `action: "decide" | "delegate" |
+      "escalate"` and had no `question` field, so `ask` was not merely
+      unlikely, it was **structurally impossible** regardless of prompt
+      content. Fixed the schema (commit `50e4fc7`) and, separately, found
+      and fixed `AdminLayout`'s admin gate using a stale global
+      `publicMetadata.role` flag instead of the per-org `orgRole` check
+      `App.tsx` already used (commit `4661dc3`) — found while wiring the
+      Phase 2c contract editor behind the same gate.
+      **Redone correctly** against "Contract Test Co" (5 designations, 5
+      active `RoleContract`s): the same "Write some ad copy for our new
+      energy drink" prompt — no audience or channel stated — produced a
+      genuine `ask` action on the first attempt: *"Could you please
+      specify the target audience and the marketing channel for the new
+      energy drink ad copy?"*, correctly routed back to the CMO,
+      `InboxPage` rendering the amber question box. Answering it
+      ("Young professionals aged 18-30, via Instagram") resumed the same
+      Content Writer agent via a real Gemini call, which cited the answer
+      directly in its reasoning ("the user has now provided them... I can
+      proceed to write the copy") and completed the task — the chat
+      timeline showing `asked` → `answered, returned to` → `decided` in
+      order, this time with the real contract and a real deliverable
+      schema in play throughout. The earlier escalation-on-budget and
+      output-guard-passes observations from the first round are unaffected
+      by this correction (those don't depend on contract content), but
+      are now also reconfirmed against a properly-seeded org via the
+      admin contract editor built in Phase 2c (see below).
 - **Actual time: ~2.5 hours**, slightly over estimate because of the
   Mixed-type bug investigation.
 
