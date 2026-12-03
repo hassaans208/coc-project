@@ -10,6 +10,7 @@ import { hasExceededHopLimit } from "./hopLimit.js";
 import { routeToDesignation } from "./route.js";
 import type { DesignationPlain, RecruitPlain } from "./types.js";
 import { validateAgentAction } from "./validate.js";
+import { getActiveAuthorityByDesignation } from "./roleContracts.js";
 
 interface TaskPayload {
   category: string;
@@ -46,8 +47,18 @@ async function logEvent(
 }
 
 async function loadAllDesignations(orgId: string): Promise<DesignationPlain[]> {
-  const docs = await Designation.find({ orgId });
-  return docs.map(toPlainDesignation);
+  const [docs, contractAuthorityByDesignation] = await Promise.all([
+    Designation.find({ orgId }),
+    getActiveAuthorityByDesignation(orgId),
+  ]);
+  // Authority now comes from a designation's active RoleContract where one
+  // exists; Designation.authority remains the fallback for any designation
+  // that hasn't been given a contract yet.
+  return docs.map((doc) => {
+    const plain = toPlainDesignation(doc);
+    const contractAuthority = contractAuthorityByDesignation.get(doc._id.toString());
+    return contractAuthority ? { ...plain, authority: contractAuthority } : plain;
+  });
 }
 
 async function findRecruitForDesignation(
