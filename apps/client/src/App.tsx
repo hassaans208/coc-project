@@ -11,6 +11,7 @@ import RecruitsPage from "./pages/admin/RecruitsPage.tsx";
 import AddRecruitPage from "./pages/admin/AddRecruitPage.tsx";
 import CredentialsPage from "./pages/admin/CredentialsPage.tsx";
 import OrgChartPage from "./pages/admin/OrgChartPage.tsx";
+import ContractsPage from "./pages/admin/ContractsPage.tsx";
 
 function NavTab({ to, label }: { to: string; label: string }) {
   return (
@@ -58,6 +59,7 @@ function AppShell() {
             <Route path="recruits/new" element={<AddRecruitPage />} />
             <Route path="credentials" element={<CredentialsPage />} />
             <Route path="org-chart" element={<OrgChartPage />} />
+            <Route path="contracts" element={<ContractsPage />} />
           </Route>
         </Routes>
       </main>

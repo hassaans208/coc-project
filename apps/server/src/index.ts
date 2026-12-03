@@ -12,6 +12,7 @@ import { recruitsRouter } from "./routes/recruits.js";
 import { credentialsRouter } from "./routes/credentials.js";
 import { orgRouter } from "./routes/org.js";
 import { dashboardRouter } from "./routes/dashboard.js";
+import { roleContractsRouter } from "./routes/roleContracts.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
@@ -40,6 +41,7 @@ async function main() {
   app.use("/api/credentials", credentialsRouter());
   app.use("/api/org", orgRouter());
   app.use("/api/dashboard", dashboardRouter());
+  app.use("/api/role-contracts", roleContractsRouter());
 
   app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     console.error("API error:", err.name, err.message);

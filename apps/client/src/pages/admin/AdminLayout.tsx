@@ -37,6 +37,7 @@ export default function AdminLayout() {
         <AdminTab to="/admin/recruits/new" label="Add recruit" />
         <AdminTab to="/admin/credentials" label="Credentials" />
         <AdminTab to="/admin/org-chart" label="Org chart" />
+        <AdminTab to="/admin/contracts" label="Contracts" />
       </div>
       <Outlet />
     </div>
