@@ -1,0 +1,98 @@
+# Chain of Command — Build Plan
+
+3-hour live-streamed MERN build. Humans and AI agents are "recruits" in an org
+hierarchy (via `Designation.parent`); tasks move through an orchestrator by
+chain of command and decision authority.
+
+Stack is fixed: npm workspaces monorepo, React+Vite+TS client, Node+Express+TS
+server, Mongoose on MongoDB Atlas, Socket.IO, Clerk auth, Vercel AI SDK with
+Google Gemini (`@ai-sdk/google`) as the only live provider today.
+
+Env check done in Phase 0: `.env` present with all expected keys
+(`MONGODB_URI`, `CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`,
+`VITE_CLERK_PUBLISHABLE_KEY`, `VITE_SERVER_URL`,
+`GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`, `GEMINI_RPM`, `LLM_MODE`,
+`ENCRYPTION_KEY`, `PORT`, `CLIENT_ORIGIN`, `SLACK_WEBHOOK_URL`) — values never
+read or printed. `MONGODB_URI` connection verified: **connected**.
+`.gitignore` created (excludes `.env`) before first commit.
+
+Seed data note: CMO human recruit email = `amazonhm97@gmail.com`.
+
+---
+
+## Phase 0 — Plan & env verification (10 min) ✅ in progress
+
+- [x] Read kickoff prompt and `.env` key names (no values)
+- [x] Verify `MONGODB_URI` connects
+- [x] Create `.gitignore` excluding `.env`
+- [ ] Write this PLAN.md
+- [ ] Post `:clipboard: Plan ready for review` to Slack
+- [ ] Wait for "go"
+
+## Phase 1 — Monorepo, models, seed (20 min)
+
+- [ ] Root `package.json` with npm workspaces (`apps/client`, `apps/server`), `concurrently`, root scripts: `dev`, `seed`, `test`
+- [ ] `apps/server`: TS config, `tsx` dev script, Express skeleton, Mongoose connection module
+- [ ] `apps/client`: Vite + React + TS scaffold, Tailwind, React Router, `envDir: "../../"` in `vite.config.ts`
+- [ ] Mongoose models: `Department`, `Designation`, `Recruit`, `ApiCredential`, `Task`, `TaskEvent`, `Room`, `Message` — per schema in prompt, with indexes on `Recruit.email`, `Recruit.clerkUserId`, `Task.currentAssignee`, `TaskEvent.task`, `Message.room`
+- [ ] `apps/server/src/security/crypto.ts`: AES-256-GCM encrypt/decrypt using `ENCRYPTION_KEY` (store iv, authTag, last4)
+- [ ] Seed script: Marketing dept — CMO (human, `amazonhm97@gmail.com`), Marketing Manager (agent), Content Writer (agent), Designer (agent); asks before dropping existing collections
+- [ ] Commit: `feat(models): domain schema + seed data`
+
+## Phase 2 — Orchestrator + tests (45 min)
+
+- [ ] Provider adapter interface (`apps/server/src/llm/`): Gemini impl first via `@ai-sdk/google` + `generateObject`/zod; Anthropic/OpenAI/Ollama stubs throw "not configured"
+- [ ] In-process rate limiter honoring `GEMINI_RPM` (requests queue, never fail on throttle)
+- [ ] `LLM_MODE=live|mock` switch; mock adapter returns deterministic canned decisions (Marketing Manager escalates >budget, Content Writer decides) — used by tests/seed demo
+- [ ] One retry on Gemini 429 with short backoff, else log TaskEvent with error instead of crashing
+- [ ] Classify step: raw task → `{ category, department, estimatedBudget, urgency, summary }` (zod-validated)
+- [ ] Route step as a **pure function**: lowest designation in dept whose authority covers category+budget
+- [ ] Act step: agent → decide/delegate/escalate, validated against direct-reports/parent/authority rules (invalid actions overridden + logged); human → `AWAITING_HUMAN`
+- [ ] TaskEvent write per hop with reasoning; Socket.IO `task:updated` / `task:event` emits (interface only, wired fully in Phase 3)
+- [ ] Hop limit = 8 → force-escalate to top of chain, reason "hop limit"
+- [ ] Vitest: routing + validation pure functions (no LLM/db); crypto round-trip + tamper-detection tests
+- [ ] Commit: `feat(orchestrator): classify-route-act with authority validation`
+
+## Phase 3 — API, Socket.IO, auth (30 min)
+
+- [ ] `clerkMiddleware()` + `requireAuth()` on API routes; CORS locked to `CLIENT_ORIGIN`
+- [ ] Clerk→Recruit linking by email match on first request, store `clerkUserId`
+- [ ] Admin route guard: server-side check of `publicMetadata.role === "admin"`
+- [ ] REST routes: tasks (create/list/approve/reject/delegate), recruits, designations, credentials
+- [ ] Socket.IO server: verify Clerk token from `handshake.auth.token` via `verifyToken`; reject unauthenticated sockets; rooms `recruit:<id>` and `room:<id>`
+- [ ] Commit: `feat(api): express routes + authenticated socket.io`
+
+## Phase 4 — Client chat, tasks, timeline (30 min)
+
+- [ ] Clerk provider wiring (`@clerk/clerk-react`), `socket.io-client` connecting with `getToken()`
+- [ ] Chat box as main interface: send task → orchestrator; live agent replies, routing updates, approval prompts in-stream
+- [ ] My tasks / approvals inbox: Approve / Reject / Delegate for `AWAITING_HUMAN`
+- [ ] Task timeline: live `TaskEvent` feed with reasoning
+- [ ] Commit: `feat(client): chat interface + approvals + timeline`
+
+## Phase 5 — Admin pages + credentials (40 min)
+
+- [ ] Recruits list with filters (type/department/level)
+- [ ] Add recruit form (human vs agent fields); agent key source: server key / saved credential / new credential (password input, never echoed)
+- [ ] Credentials page: list (label, provider, last4, created, agents using it), add/replace/delete (block delete while in use); admin-only; validate key with one minimal provider call on save
+- [ ] Dashboard + org chart (stretch — only if time remains)
+- [ ] Commit: `feat(admin): recruits, add-recruit, credentials`
+
+## Phase 6 — Demo run (5 min)
+
+- [ ] "Run a $5,000 product launch campaign" → Marketing Manager agent escalates to CMO human → CMO approves → delegated to Content Writer agent
+- [ ] Commit: `chore: demo checkpoint`
+
+---
+
+## Open questions / risks
+
+- **Gemini free-tier quota on stream**: mitigated by `LLM_MODE=mock` fallback and `GEMINI_RPM` queue, but a live demo run still depends on `LLM_MODE=live` working at least once in Phase 6 — may fall back to mock on camera if quota is exhausted.
+- **Clerk setup**: assumes a Clerk application already exists matching the keys in `.env`; recruit↔Clerk linking is email-match only (no invite flow) — first login for each human recruit must use the exact seeded email.
+- **Encryption key rotation**: not handled — `ENCRYPTION_KEY` must stay constant for the life of any stored `ApiCredential`, or decryption breaks. Out of scope today.
+- **Time pressure on Phase 5**: credentials UI + encryption tests is the most likely phase to overrun; org chart/dashboard are marked stretch and will be cut first if behind schedule.
+- **Slack webhook failures**: will not block the build; failures are reported once in terminal and work continues.
+
+---
+
+Waiting for "go" before writing any code.
