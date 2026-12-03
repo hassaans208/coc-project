@@ -6,3 +6,4 @@ export * from "./Task.js";
 export * from "./TaskEvent.js";
 export * from "./Room.js";
 export * from "./Message.js";
+export * from "./RoleContract.js";
