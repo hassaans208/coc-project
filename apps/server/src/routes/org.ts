@@ -6,17 +6,17 @@ export function orgRouter(): Router {
   const router = Router();
   router.use(requireApiAuth, requireOrg, linkRecruit);
 
-  router.get("/departments", async (_req, res, next) => {
+  router.get("/departments", async (req, res, next) => {
     try {
-      res.json(await Department.find());
+      res.json(await Department.find({ orgId: req.orgId }));
     } catch (err) {
       next(err);
     }
   });
 
-  router.get("/designations", async (_req, res, next) => {
+  router.get("/designations", async (req, res, next) => {
     try {
-      res.json(await Designation.find());
+      res.json(await Designation.find({ orgId: req.orgId }));
     } catch (err) {
       next(err);
     }
@@ -24,18 +24,19 @@ export function orgRouter(): Router {
 
   // Minimal directory (name/type only) so chat/timeline can render human-readable
   // labels without requiring admin rights, unlike the full /api/recruits list.
-  router.get("/recruits", async (_req, res, next) => {
+  router.get("/recruits", async (req, res, next) => {
     try {
-      const recruits = await Recruit.find().select("name type designation");
+      const recruits = await Recruit.find({ orgId: req.orgId }).select("name type designation");
       res.json(recruits);
     } catch (err) {
       next(err);
     }
   });
 
-  router.get("/chart", async (_req, res, next) => {
+  router.get("/chart", async (req, res, next) => {
     try {
-      const [designations, recruits] = await Promise.all([Designation.find(), Recruit.find()]);
+      const orgId = req.orgId;
+      const [designations, recruits] = await Promise.all([Designation.find({ orgId }), Recruit.find({ orgId })]);
       const recruitByDesignation = new Map(recruits.map((r) => [r.designation.toString(), r]));
 
       const nodes = designations.map((d) => ({

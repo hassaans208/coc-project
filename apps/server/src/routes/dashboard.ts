@@ -6,13 +6,14 @@ export function dashboardRouter(): Router {
   const router = Router();
   router.use(requireApiAuth, requireOrg, linkRecruit, requireAdmin);
 
-  router.get("/", async (_req, res, next) => {
+  router.get("/", async (req, res, next) => {
     try {
+      const orgId = req.orgId;
       const [humanCount, agentCount, tasksByStatus, latestEvents] = await Promise.all([
-        Recruit.countDocuments({ type: "HUMAN" }),
-        Recruit.countDocuments({ type: "AGENT" }),
-        Task.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
-        TaskEvent.find().sort({ createdAt: -1 }).limit(10),
+        Recruit.countDocuments({ orgId, type: "HUMAN" }),
+        Recruit.countDocuments({ orgId, type: "AGENT" }),
+        Task.aggregate([{ $match: { orgId } }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
+        TaskEvent.find({ orgId }).sort({ createdAt: -1 }).limit(10),
       ]);
 
       res.json({

@@ -40,9 +40,10 @@ export function recruitsRouter(): Router {
 
   router.get("/", async (req, res, next) => {
     try {
+      const orgId = req.orgId!;
       const { type, department, level } = req.query as { type?: string; department?: string; level?: string };
 
-      const designationDocs = await Designation.find();
+      const designationDocs = await Designation.find({ orgId });
       const plainDesignations = designationDocs.map(toPlainDesignation);
       const designationFilter: Record<string, unknown> = {};
       if (department) designationFilter.department = department;
@@ -54,7 +55,7 @@ export function recruitsRouter(): Router {
           .map((d) => d.id);
       }
 
-      const recruitFilter: Record<string, unknown> = {};
+      const recruitFilter: Record<string, unknown> = { orgId };
       if (type) recruitFilter.type = type;
       if (allowedDesignationIds) recruitFilter.designation = { $in: allowedDesignationIds };
 
@@ -67,10 +68,12 @@ export function recruitsRouter(): Router {
 
   router.post("/", async (req, res, next) => {
     try {
+      const orgId = req.orgId!;
       const body = createRecruitSchema.parse(req.body);
 
       if (body.type === "HUMAN") {
         const recruit = await Recruit.create({
+          orgId,
           type: "HUMAN",
           name: body.name,
           email: body.email,
@@ -83,7 +86,12 @@ export function recruitsRouter(): Router {
 
       let credentialId: string | undefined;
       if (body.key.keySource === "existing") {
-        credentialId = body.key.credentialId;
+        const credential = await ApiCredential.findOne({ _id: body.key.credentialId, orgId });
+        if (!credential) {
+          res.status(404).json({ error: "Credential not found in this organization" });
+          return;
+        }
+        credentialId = credential._id.toString();
       } else if (body.key.keySource === "new") {
         const isValid = await validateProviderKey(body.provider, body.key.apiKey);
         if (!isValid) {
@@ -92,6 +100,7 @@ export function recruitsRouter(): Router {
         }
         const encrypted = encryptSecret(body.key.apiKey);
         const credential = await ApiCredential.create({
+          orgId,
           label: body.key.label,
           provider: body.provider,
           encryptedKey: encrypted.encryptedKey,
@@ -104,6 +113,7 @@ export function recruitsRouter(): Router {
       }
 
       const recruit = await Recruit.create({
+        orgId,
         type: "AGENT",
         name: body.name,
         email: body.email,

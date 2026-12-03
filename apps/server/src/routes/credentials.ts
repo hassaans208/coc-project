@@ -15,11 +15,12 @@ export function credentialsRouter(): Router {
   const router = Router();
   router.use(requireApiAuth, requireOrg, linkRecruit, requireAdmin);
 
-  router.get("/", async (_req, res, next) => {
+  router.get("/", async (req, res, next) => {
     try {
-      const credentials = await ApiCredential.find().sort({ createdAt: -1 });
+      const orgId = req.orgId!;
+      const credentials = await ApiCredential.find({ orgId }).sort({ createdAt: -1 });
       const usageCounts = await Recruit.aggregate([
-        { $match: { credential: { $ne: null } } },
+        { $match: { orgId, credential: { $ne: null } } },
         { $group: { _id: "$credential", count: { $sum: 1 } } },
       ]);
       const usageById = new Map(usageCounts.map((u) => [u._id.toString(), u.count]));
@@ -41,6 +42,7 @@ export function credentialsRouter(): Router {
 
   router.post("/", async (req, res, next) => {
     try {
+      const orgId = req.orgId!;
       const body = createSchema.parse(req.body);
       const isValid = await validateProviderKey(body.provider, body.apiKey);
       if (!isValid) {
@@ -50,6 +52,7 @@ export function credentialsRouter(): Router {
 
       const encrypted = encryptSecret(body.apiKey);
       const credential = await ApiCredential.create({
+        orgId,
         label: body.label,
         provider: body.provider,
         encryptedKey: encrypted.encryptedKey,
@@ -73,12 +76,13 @@ export function credentialsRouter(): Router {
 
   router.delete("/:id", async (req, res, next) => {
     try {
-      const inUse = await Recruit.countDocuments({ credential: req.params.id });
+      const orgId = req.orgId!;
+      const inUse = await Recruit.countDocuments({ orgId, credential: req.params.id });
       if (inUse > 0) {
         res.status(409).json({ error: `Credential is in use by ${inUse} recruit(s)` });
         return;
       }
-      await ApiCredential.findByIdAndDelete(req.params.id);
+      await ApiCredential.findOneAndDelete({ _id: req.params.id, orgId });
       res.status(204).end();
     } catch (err) {
       next(err);
