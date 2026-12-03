@@ -15,6 +15,9 @@ const ACTION_LABELS: Record<string, string> = {
   DECIDED: "decided",
   APPROVED: "approved, returned to",
   REJECTED: "rejected",
+  ASKED: "asked",
+  ANSWERED: "answered, returned to",
+  BLOCKED: "blocked a tool call for",
 };
 
 export default function ChatPage() {

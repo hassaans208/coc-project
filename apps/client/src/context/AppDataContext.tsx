@@ -18,7 +18,7 @@ export interface TaskRecord {
   currentAssignee: string | null;
   createdBy: string;
   hops: number;
-  payload?: { category?: string; estimatedBudget?: number; summary?: string; output?: string };
+  payload?: { category?: string; estimatedBudget?: number; summary?: string; output?: string; awaitingQuestion?: string };
   createdAt: string;
   updatedAt: string;
 }
@@ -44,6 +44,7 @@ interface AppDataValue {
   approve: (taskId: string, reasoning: string) => Promise<void>;
   reject: (taskId: string, reasoning: string) => Promise<void>;
   delegate: (taskId: string, targetDesignationId: string, reasoning: string) => Promise<void>;
+  answerQuestion: (taskId: string, answer: string) => Promise<void>;
 }
 
 const AppDataContext = createContext<AppDataValue | null>(null);
@@ -148,8 +149,16 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     await refreshMyTasks();
   };
 
+  const answerQuestion: AppDataValue["answerQuestion"] = async (taskId, answer) => {
+    await apiRequest(`/api/tasks/${taskId}/answer`, tokenRef.current, {
+      method: "POST",
+      body: JSON.stringify({ reasoning: answer }),
+    });
+    await refreshMyTasks();
+  };
+
   const value = useMemo<AppDataValue>(
-    () => ({ socket, recruits, recruitName, events, myTasks, refreshMyTasks, createTask, approve, reject, delegate }),
+    () => ({ socket, recruits, recruitName, events, myTasks, refreshMyTasks, createTask, approve, reject, delegate, answerQuestion }),
     [socket, recruits, events, myTasks]
   );
 

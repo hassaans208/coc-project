@@ -2,9 +2,10 @@ import { useState } from "react";
 import { useAppData } from "../context/AppDataContext.tsx";
 
 export default function InboxPage() {
-  const { myTasks, approve, reject, delegate } = useAppData();
+  const { myTasks, approve, reject, delegate, answerQuestion } = useAppData();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [delegateTarget, setDelegateTarget] = useState<Record<string, string>>({});
+  const [answerDraft, setAnswerDraft] = useState<Record<string, string>>({});
 
   const run = async (taskId: string, fn: () => Promise<void>) => {
     setBusyId(taskId);
@@ -35,7 +36,33 @@ export default function InboxPage() {
             </p>
           )}
 
-          {task.status === "AWAITING_HUMAN" && (
+          {task.status === "AWAITING_HUMAN" && task.payload?.awaitingQuestion && (
+            <div className="space-y-2 pt-2">
+              <p className="text-sm text-amber-400">An agent is asking: "{task.payload.awaitingQuestion}"</p>
+              <div className="flex items-center gap-2">
+                <input
+                  className="flex-1 rounded bg-slate-800 px-2 py-1.5 text-sm"
+                  placeholder="Your answer"
+                  value={answerDraft[task._id] ?? ""}
+                  onChange={(e) => setAnswerDraft((prev) => ({ ...prev, [task._id]: e.target.value }))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && answerDraft[task._id]) {
+                      run(task._id, () => answerQuestion(task._id, answerDraft[task._id]));
+                    }
+                  }}
+                />
+                <button
+                  className="rounded bg-emerald-600 px-3 py-1.5 text-sm disabled:opacity-50"
+                  disabled={busyId === task._id || !answerDraft[task._id]}
+                  onClick={() => run(task._id, () => answerQuestion(task._id, answerDraft[task._id]))}
+                >
+                  Submit answer
+                </button>
+              </div>
+            </div>
+          )}
+
+          {task.status === "AWAITING_HUMAN" && !task.payload?.awaitingQuestion && (
             <div className="flex flex-wrap items-center gap-2 pt-2">
               <button
                 className="rounded bg-emerald-600 px-3 py-1.5 text-sm disabled:opacity-50"
