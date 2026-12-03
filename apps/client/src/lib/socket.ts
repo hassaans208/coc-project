@@ -9,5 +9,6 @@ export function getSocket(token: string): Socket {
     socket.disconnect();
   }
   socket = io(SERVER_URL, { auth: { token }, autoConnect: true });
+  socket.on("connect_error", (err) => console.error("SOCKET CONNECT ERROR:", err.message));
   return socket;
 }

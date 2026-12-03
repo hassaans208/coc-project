@@ -30,6 +30,27 @@ async function resolveRecruitId(orgId: string, clerkUserId: string): Promise<str
   return byEmail._id.toString();
 }
 
+/**
+ * Clerk's v2 session tokens nest org claims compactly as
+ * `{ o: { id, rol, slg } }` instead of the older flat `org_id`/`org_role`
+ * fields — @clerk/express's clerkMiddleware()/getAuth() normalize this
+ * automatically for HTTP requests, but a raw verifyToken() call (necessary
+ * here since there's no Express req/res in a socket handshake) sees the
+ * token exactly as issued. Observed directly against a live token during
+ * Phase 1 testing — `orgRole` here is bare ("admin"), so it's prefixed to
+ * match the "org:admin" convention used everywhere else in this codebase.
+ */
+function extractOrgClaims(payload: Record<string, unknown>): { orgId: string | undefined; orgRole: string | undefined } {
+  const nested = payload.o as { id?: string; rol?: string } | undefined;
+  if (nested?.id) {
+    return { orgId: nested.id, orgRole: nested.rol ? `org:${nested.rol}` : undefined };
+  }
+  return {
+    orgId: payload.org_id as string | undefined,
+    orgRole: payload.org_role as string | undefined,
+  };
+}
+
 function targetRooms(orgId: string, recruitIds: string[]): string[] {
   return [`org:${orgId}:admins`, ...recruitIds.map((id) => `org:${orgId}:recruit:${id}`)];
 }
@@ -49,7 +70,7 @@ export function createSocketServer(httpServer: HttpServer): { io: Server; emitte
       const secretKey = process.env.CLERK_SECRET_KEY;
       if (!secretKey) throw new Error("CLERK_SECRET_KEY is not set");
       const payload = await verifyToken(token, { secretKey });
-      const orgId = (payload as { org_id?: string }).org_id;
+      const { orgId, orgRole } = extractOrgClaims(payload);
       if (!orgId) {
         next(new Error("no active organization"));
         return;
@@ -61,10 +82,10 @@ export function createSocketServer(httpServer: HttpServer): { io: Server; emitte
       }
       socket.recruitId = recruitId;
       socket.orgId = orgId;
-      socket.orgRole = (payload as { org_role?: string }).org_role;
+      socket.orgRole = orgRole;
       next();
-    } catch {
-      next(new Error("unauthorized"));
+    } catch (err) {
+      next(new Error(`unauthorized: ${(err as Error).message}`));
     }
   });
 

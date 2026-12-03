@@ -59,7 +59,9 @@ export function recruitsRouter(): Router {
       if (type) recruitFilter.type = type;
       if (allowedDesignationIds) recruitFilter.designation = { $in: allowedDesignationIds };
 
-      const recruits = await Recruit.find(recruitFilter).populate("designation").sort({ name: 1 });
+      const recruits = await Recruit.find(recruitFilter)
+        .populate({ path: "designation", match: { orgId } })
+        .sort({ name: 1 });
       res.json(recruits);
     } catch (err) {
       next(err);
