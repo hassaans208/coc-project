@@ -10,6 +10,8 @@ import type { ActContext, AgentAction, DesignationPlain, ValidationOutcome } fro
  *   again anyway — observed live — which would otherwise loop the task back
  *   up to the same approver forever).
  * - "delegate" may only target a direct report.
+ * - "ask" is always structurally valid — asking the requester a clarifying
+ *   question needs no authority or target check, just a question string.
  * Invalid actions are corrected by these rules rather than trusted as-is.
  */
 export function validateAgentAction(
@@ -26,6 +28,9 @@ export function validateAgentAction(
   }
   if (rawAction.action === "delegate") {
     return validateDelegate(rawAction, actingDesignation, allDesignations);
+  }
+  if (rawAction.action === "ask") {
+    return { action: rawAction, wasOverridden: false };
   }
   throw new Error(`Unknown action: ${(rawAction as AgentAction).action}`);
 }

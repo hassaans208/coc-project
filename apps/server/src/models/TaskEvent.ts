@@ -9,6 +9,9 @@ export const TASK_EVENT_ACTIONS = [
   "DECIDED",
   "APPROVED",
   "REJECTED",
+  "ASKED",
+  "ANSWERED",
+  "BLOCKED",
 ] as const;
 
 export type TaskEventAction = (typeof TASK_EVENT_ACTIONS)[number];

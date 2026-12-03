@@ -14,13 +14,15 @@ export interface ClassifyResult {
   summary: string;
 }
 
-export type AgentActionType = "decide" | "delegate" | "escalate";
+export type AgentActionType = "decide" | "delegate" | "escalate" | "ask";
 
 export interface AgentAction {
   action: AgentActionType;
   targetDesignationId?: string;
   reasoning: string;
   output?: string;
+  /** Set only when action === "ask" — the question to send back to the requester. */
+  question?: string;
 }
 
 export interface ActInput {
@@ -46,6 +48,14 @@ export interface ActInput {
    * fields to make its canned decisions.
    */
   systemPrompt?: string;
+  /** The active contract's deliverables, so mock.ts can produce schema-conformant output. */
+  deliverables?: { name: string; outputSchema: unknown }[];
+  /**
+   * Present only on a retry after the first attempt's output failed schema
+   * validation — appended to the prompt so the model can see what went
+   * wrong rather than repeating the same mistake blind.
+   */
+  retryContext?: { previousOutput: string; validationError: string };
 }
 
 export interface LlmProvider {

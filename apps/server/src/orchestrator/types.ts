@@ -17,13 +17,15 @@ export interface RecruitPlain {
   personaPrompt?: string;
 }
 
-export type AgentActionType = "decide" | "delegate" | "escalate";
+export type AgentActionType = "decide" | "delegate" | "escalate" | "ask";
 
 export interface AgentAction {
   action: AgentActionType;
   targetDesignationId?: string;
   reasoning: string;
   output?: string;
+  /** Set only when action === "ask" — the question to send back to the requester. */
+  question?: string;
 }
 
 export interface ValidationOutcome {

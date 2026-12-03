@@ -162,3 +162,28 @@ describe("validateAgentAction — delegate", () => {
     expect(outcome.action.targetDesignationId).toBe(designer.id);
   });
 });
+
+describe("validateAgentAction — ask", () => {
+  it("passes through unmodified — no authority or target check applies", () => {
+    const outcome = validateAgentAction(
+      { action: "ask", reasoning: "need more detail", question: "What is the target audience?" },
+      writer,
+      allDesignations,
+      { category: "content_draft", estimatedBudget: 0, approved: false }
+    );
+    expect(outcome.wasOverridden).toBe(false);
+    expect(outcome.action.action).toBe("ask");
+    expect(outcome.action.question).toBe("What is the target audience?");
+  });
+
+  it("passes through even for a designation with no authority to decide this category", () => {
+    const outcome = validateAgentAction(
+      { action: "ask", reasoning: "missing audience", question: "Who is this for?" },
+      writer,
+      allDesignations,
+      { category: "campaign", estimatedBudget: 999_999, approved: false }
+    );
+    expect(outcome.wasOverridden).toBe(false);
+    expect(outcome.action.action).toBe("ask");
+  });
+});
