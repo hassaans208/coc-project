@@ -9,7 +9,8 @@
   "scripts": {
     "dev": "concurrently -n server,client -c green,cyan \"npm run dev -w apps/server\" \"npm run dev -w apps/client\"",
     "seed": "npm run seed -w apps/server",
-    "test": "npm run test -w apps/server"
+    "test": "npm run test -w apps/server",
+    "eval": "npm run eval -w apps/server"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"
