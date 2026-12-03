@@ -1,8 +1,10 @@
 import { Schema, model, Types } from "mongoose";
+import { orgScopePlugin } from "../db/orgScopePlugin.js";
 
 export type RecruitType = "HUMAN" | "AGENT";
 
 export interface RecruitDoc {
+  orgId: string;
   type: RecruitType;
   name: string;
   email: string;
@@ -17,9 +19,10 @@ export interface RecruitDoc {
 
 const recruitSchema = new Schema<RecruitDoc>(
   {
+    orgId: { type: String, required: true },
     type: { type: String, enum: ["HUMAN", "AGENT"], required: true },
     name: { type: String, required: true },
-    email: { type: String, required: true, unique: true },
+    email: { type: String, required: true },
     designation: { type: Schema.Types.ObjectId, ref: "Designation", required: true },
     clerkUserId: { type: String },
     phone: { type: String },
@@ -31,6 +34,9 @@ const recruitSchema = new Schema<RecruitDoc>(
   { timestamps: true }
 );
 
-recruitSchema.index({ clerkUserId: 1 });
+// The same person (email) may belong to more than one company.
+recruitSchema.index({ orgId: 1, email: 1 }, { unique: true });
+recruitSchema.index({ orgId: 1, clerkUserId: 1 });
+recruitSchema.plugin(orgScopePlugin, { modelName: "Recruit" });
 
 export const Recruit = model<RecruitDoc>("Recruit", recruitSchema);

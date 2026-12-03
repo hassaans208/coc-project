@@ -1,6 +1,8 @@
 import { Schema, model, Types } from "mongoose";
+import { orgScopePlugin } from "../db/orgScopePlugin.js";
 
 export interface ApiCredentialDoc {
+  orgId: string;
   label: string;
   provider: string;
   encryptedKey: string;
@@ -14,6 +16,7 @@ export interface ApiCredentialDoc {
 
 const apiCredentialSchema = new Schema<ApiCredentialDoc>(
   {
+    orgId: { type: String, required: true },
     label: { type: String, required: true },
     provider: { type: String, required: true },
     encryptedKey: { type: String, required: true },
@@ -24,5 +27,8 @@ const apiCredentialSchema = new Schema<ApiCredentialDoc>(
   },
   { timestamps: true }
 );
+
+apiCredentialSchema.index({ orgId: 1 });
+apiCredentialSchema.plugin(orgScopePlugin, { modelName: "ApiCredential" });
 
 export const ApiCredential = model<ApiCredentialDoc>("ApiCredential", apiCredentialSchema);

@@ -1,4 +1,5 @@
 import { Schema, model, Types } from "mongoose";
+import { orgScopePlugin } from "../db/orgScopePlugin.js";
 
 export const TASK_STATUSES = [
   "PENDING",
@@ -13,6 +14,7 @@ export const TASK_STATUSES = [
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 export interface TaskDoc {
+  orgId: string;
   title: string;
   description: string;
   payload?: unknown;
@@ -26,6 +28,7 @@ export interface TaskDoc {
 
 const taskSchema = new Schema<TaskDoc>(
   {
+    orgId: { type: String, required: true },
     title: { type: String, required: true },
     description: { type: String, required: true },
     payload: { type: Schema.Types.Mixed },
@@ -37,6 +40,8 @@ const taskSchema = new Schema<TaskDoc>(
   { timestamps: true }
 );
 
-taskSchema.index({ currentAssignee: 1 });
+taskSchema.index({ orgId: 1, currentAssignee: 1 });
+taskSchema.index({ orgId: 1, createdBy: 1 });
+taskSchema.plugin(orgScopePlugin, { modelName: "Task" });
 
 export const Task = model<TaskDoc>("Task", taskSchema);
