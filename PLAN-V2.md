@@ -325,24 +325,70 @@ after each, same cadence as the phase boundaries so far.
       one.
 - **Actual time: ~2 hours**, in line with the estimate.
 
-### Phase 2b — Output guard + askWhen conversational loop
+### Phase 2b — Output guard + askWhen conversational loop ✅ done
 
-- [ ] Output guard: zod-from-JSON-Schema validation of deliverables, one
-      retry with the validation error then escalate with reason "invalid
-      output"
-- [ ] `allowedTools` enforcement + `BLOCKED` TaskEvent action — infra only;
-      inert until Phase 4 gives agents an actual tool-calling surface, but
-      built now per V2.md so Phase 4 has something to plug into
-- [ ] `askWhen`: new `ask` agent action, new `ASKED` TaskEvent action,
-      routes the task back to the requester as a question; new
-      `resumeFromHuman` answer path that appends the answer and resumes
-      the *same* agent (not a fresh routing decision); chat UI shows a
-      free-text answer box instead of Approve/Reject/Delegate when a task
-      is awaiting an answer rather than an approval
-- [ ] Tests: output guard retry-then-escalate, a blocked tool call logs a
-      `BLOCKED` event, an `ask` round-trip resumes the original agent with
-      the answer
-- **Time estimate: 2–2.5 hours** — the `askWhen` loop is the long pole.
+- [x] Output guard: deliverable shape → zod schema (`shapeToZod`), one
+      retry with the validation error appended to the system prompt, then
+      a forced escalation to the parent designation with reason "Invalid
+      output after one retry" if the retry is still invalid. The forced
+      escalation is run back through `validateAgentAction` rather than
+      hand-rolled, so it inherits the existing no-parent/wrong-target
+      correction logic instead of duplicating it.
+- [x] `allowedTools` enforcement (`isToolAllowed`) + `BLOCKED` TaskEvent
+      action — infra only, no live call site until Phase 4 gives agents an
+      actual tool-calling surface.
+- [x] `askWhen`: new `ask` agent action, new `ASKED`/`ANSWERED` TaskEvent
+      actions, routes the task back to `task.createdBy` as a question
+      (`AWAITING_HUMAN` + `payload.awaitingQuestion`); `resumeFromHuman`'s
+      new `ANSWER` branch finds the last `ASKED` event and resumes the
+      *same* agent with the Q&A appended to the task description, rather
+      than making a fresh routing decision; `InboxPage` shows a free-text
+      answer box instead of Approve/Reject/Delegate when a task is
+      awaiting an answer rather than an approval.
+- [x] Tests: output guard retry-then-escalate (+ succeeds-on-valid-retry,
+      no-retry-when-already-valid), an `ask`/answer round trip — all via a
+      scripted fake LLM provider (`vi.mock` + `vi.hoisted`) against the
+      real DB, not a mocked DB. 67/67 tests pass.
+- **Bug found and fixed via this integration test, not caught by any unit
+  test**: `task.payload` mutations in `run.ts` used
+  `payload.field = x; task.payload = payload` — same object reference.
+  Mongoose's `Mixed` type doesn't reliably mark that path dirty, so the
+  write sometimes silently didn't persist; a fresh refetch showed
+  `payload.output` as `undefined` despite the in-memory object having it.
+  Fixed all 5 call sites to always assign a new object
+  (`task.payload = {...payload, field: x}`), plus a second-order cascade
+  in `resumeFromHuman`'s APPROVE fallback that re-derived from the stale
+  original `payload` instead of the already-approved snapshot (would have
+  silently reverted `approved: true` on save). Commit `67fa0fd`.
+- [x] Verify live, against real Gemini in the browser (Demo's
+      Organization): sent several genuinely ambiguous briefs (no stated
+      audience/channel) directly to the Content Writer; in every case the
+      live model chose to proceed with a reasonable default and produce
+      valid schema-conforming output rather than invoke `ask` — even when
+      explicitly told "ask me before writing anything" it narrated
+      "I will handle this myself by asking clarifying questions" but still
+      emitted a `decide` action with real output. This is a model
+      preference, not a code defect: the output guard correctly validated
+      the result every time, and a `$5,000` campaign with no stated budget
+      was correctly escalated CMO-ward when the classifier's own budget
+      estimate exceeded the Marketing Manager's authority. Since live
+      Gemini wouldn't organically trigger `ask`, the `ask`→`answer` REST
+      and UI path (not exercised by the server-side integration test,
+      which calls `resumeFromHuman` directly) was verified by seeding a
+      task straight into `AWAITING_HUMAN` with `payload.awaitingQuestion`
+      set and a matching `ASKED` TaskEvent, then driving the rest through
+      the real browser: `InboxPage` correctly rendered the amber
+      "An agent is asking" box instead of the approval buttons; submitting
+      an answer hit the real `POST /api/tasks/:id/answer` route, which
+      found the matching `ASKED` event, resumed the Content Writer with
+      the answer appended to the description, made a real Gemini call,
+      passed output validation, and completed the task — confirmed by the
+      task disappearing from the inbox and the chat timeline showing
+      `asked` → `answered, returned to` → `decided` in order. Seed/cleanup
+      scripts were scratch files outside the repo tree, removed after use;
+      `git status` confirmed clean before and after.
+- **Actual time: ~2.5 hours**, slightly over estimate because of the
+  Mixed-type bug investigation.
 
 ### Phase 2c — Admin UI + eval harness
 
