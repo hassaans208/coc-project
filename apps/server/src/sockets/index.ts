@@ -1,10 +1,10 @@
 import { clerkClient, verifyToken } from "@clerk/express";
 import type { Server as HttpServer } from "node:http";
-import type { Types } from "mongoose";
 import { Server, type Socket } from "socket.io";
 import { createTask } from "../orchestrator/run.js";
-import { Recruit, Task, TaskEvent } from "../models/index.js";
+import { Recruit, Task } from "../models/index.js";
 import type { OrchestratorEmitter } from "../orchestrator/emitter.js";
+import { getVisibleRecruitIdsForTask } from "../orchestrator/visibility.js";
 
 declare module "socket.io" {
   interface Socket {
@@ -28,27 +28,6 @@ async function resolveRecruitId(orgId: string, clerkUserId: string): Promise<str
   byEmail.clerkUserId = clerkUserId;
   await byEmail.save();
   return byEmail._id.toString();
-}
-
-/**
- * Same within-org visibility rule as GET /api/tasks/recent-events: the task's
- * creator, its current assignee, and anyone who has ever appeared as from/to
- * in one of its events (covers "approved it" and any past hop).
- */
-async function visibleRecruitIds(
-  orgId: string,
-  taskId: Types.ObjectId,
-  createdBy: Types.ObjectId,
-  currentAssignee: Types.ObjectId | null
-): Promise<string[]> {
-  const events = await TaskEvent.find({ orgId, task: taskId }).select("from to");
-  const ids = new Set<string>([createdBy.toString()]);
-  if (currentAssignee) ids.add(currentAssignee.toString());
-  for (const event of events) {
-    if (event.from) ids.add(event.from.toString());
-    if (event.to) ids.add(event.to.toString());
-  }
-  return Array.from(ids);
 }
 
 function targetRooms(orgId: string, recruitIds: string[]): string[] {
@@ -118,23 +97,16 @@ export function createSocketServer(httpServer: HttpServer): { io: Server; emitte
     async taskUpdated(task) {
       const orgId = task.orgId;
       const payload = task.toObject();
-      const recruitIds = await visibleRecruitIds(orgId, task._id, task.createdBy, task.currentAssignee);
+      const recruitIds = await getVisibleRecruitIdsForTask(orgId, task._id, task.createdBy, task.currentAssignee);
       io.to(targetRooms(orgId, recruitIds)).emit("task:updated", payload);
     },
     async taskEvent(event) {
       const orgId = event.orgId;
-      const recruitIds = new Set<string>();
-      if (event.from) recruitIds.add(event.from.toString());
-      if (event.to) recruitIds.add(event.to.toString());
-      // The event's own from/to covers this specific hop; also pull in the
-      // task's full visible set so earlier participants (e.g. the original
-      // creator, or someone several hops back) still see later events.
       const task = await Task.findOne({ _id: event.task, orgId }).select("createdBy currentAssignee");
-      if (task) {
-        const fullSet = await visibleRecruitIds(orgId, event.task, task.createdBy, task.currentAssignee);
-        for (const id of fullSet) recruitIds.add(id);
-      }
-      io.to(targetRooms(orgId, Array.from(recruitIds))).emit("task:event", event.toObject());
+      const recruitIds = task
+        ? await getVisibleRecruitIdsForTask(orgId, event.task, task.createdBy, task.currentAssignee)
+        : [event.from?.toString(), event.to?.toString()].filter((id): id is string => Boolean(id));
+      io.to(targetRooms(orgId, recruitIds)).emit("task:event", event.toObject());
     },
   };
 

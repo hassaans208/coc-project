@@ -4,6 +4,7 @@ import { linkRecruit, requireApiAuth, requireOrg } from "../auth/middleware.js";
 import { Task, TaskEvent } from "../models/index.js";
 import type { OrchestratorEmitter } from "../orchestrator/emitter.js";
 import { createTask, resumeFromHuman } from "../orchestrator/run.js";
+import { getVisibleTaskIdsForRecruit } from "../orchestrator/visibility.js";
 
 const createTaskSchema = z.object({
   title: z.string().min(1),
@@ -14,21 +15,6 @@ const decisionSchema = z.object({
   reasoning: z.string().default(""),
   targetDesignationId: z.string().optional(),
 });
-
-/**
- * Task ids visible to this recruit within the org: created by them, currently
- * assigned to them, or they appear as from/to in some event on that task
- * (covers "approved it" and any past hop, not just the current assignment).
- * org:admin bypasses this entirely and sees everything in the org.
- */
-async function visibleTaskIds(orgId: string, recruitId: string): Promise<string[]> {
-  const [created, assigned, participant] = await Promise.all([
-    Task.distinct("_id", { orgId, createdBy: recruitId }),
-    Task.distinct("_id", { orgId, currentAssignee: recruitId }),
-    TaskEvent.distinct("task", { orgId, $or: [{ from: recruitId }, { to: recruitId }] }),
-  ]);
-  return Array.from(new Set([...created, ...assigned, ...participant].map(String)));
-}
 
 export function tasksRouter(emitter: OrchestratorEmitter): Router {
   const router = Router();
@@ -61,7 +47,7 @@ export function tasksRouter(emitter: OrchestratorEmitter): Router {
         return;
       }
 
-      const taskIds = await visibleTaskIds(orgId, req.recruit!._id.toString());
+      const taskIds = await getVisibleTaskIdsForRecruit(orgId, req.recruit!._id.toString());
       const events = await TaskEvent.find({ orgId, task: { $in: taskIds } })
         .sort({ createdAt: -1 })
         .limit(limit);
