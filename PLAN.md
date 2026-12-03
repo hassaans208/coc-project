@@ -56,14 +56,16 @@ Seed data note: CMO human recruit email = `amazonhm97@gmail.com`.
 - [x] Commit: `feat(orchestrator): classify-route-act with authority validation`
 - **Plan change:** Route intentionally ignores budget (category/department only) — budget is enforced in the Act/validate step instead. The literal spec text said route should cover "category and budget," but that would route a $5k campaign straight to the CMO, skipping the Marketing Manager entirely and making the escalation path in Phase 6's demo unreachable. Routing by category alone, with budget enforced when the agent acts, is what actually produces the demo's escalate → approve → delegate chain.
 
-## Phase 3 — API, Socket.IO, auth (30 min)
+## Phase 3 — API, Socket.IO, auth (30 min) ✅ done
 
-- [ ] `clerkMiddleware()` + `requireAuth()` on API routes; CORS locked to `CLIENT_ORIGIN`
-- [ ] Clerk→Recruit linking by email match on first request, store `clerkUserId`
-- [ ] Admin route guard: server-side check of `publicMetadata.role === "admin"`
-- [ ] REST routes: tasks (create/list/approve/reject/delegate), recruits, designations, credentials
-- [ ] Socket.IO server: verify Clerk token from `handshake.auth.token` via `verifyToken`; reject unauthenticated sockets; rooms `recruit:<id>` and `room:<id>`
-- [ ] Commit: `feat(api): express routes + authenticated socket.io`
+- [x] `clerkMiddleware()` + custom `requireApiAuth` guard on API routes; CORS locked to `CLIENT_ORIGIN`
+- [x] Clerk→Recruit linking by email match on first request, store `clerkUserId`
+- [x] Admin route guard: server-side check of `publicMetadata.role === "admin"`
+- [x] REST routes: tasks (create/list/get/approve/reject/delegate), recruits (list+filters, create incl. BYO key), credentials (list/create/delete), org chart, dashboard
+- [x] Socket.IO server: verify Clerk token from `handshake.auth.token` via `verifyToken`; reject unauthenticated sockets; rooms `recruit:<id>`; `task:create` event for the chat UI
+- [x] Verified live: every route 401s cleanly (JSON, not a redirect) when unauthenticated
+- [x] Commit: `feat(api): express routes + authenticated socket.io`
+- **Plan change:** used a custom `requireApiAuth` (checks `getAuth(req).userId`, returns 401 JSON) instead of `@clerk/express`'s `requireAuth()`. Checked the installed source: `requireAuth()` redirects unauthenticated requests to a sign-in URL by default, which is correct for server-rendered pages but would send a fetch/socket client a 302 instead of a 401.
 
 ## Phase 4 — Client chat, tasks, timeline (30 min)
 
