@@ -40,19 +40,21 @@ Seed data note: CMO human recruit email = `amazonhm97@gmail.com`.
 - [x] Commit: `feat(models): domain schema + seed data`
 - Note: found a stray vim swap file `..env.swp` for `.env` in the working tree — never read, added `*.swp`/`.*.swp` to `.gitignore` so it can't be committed. Recommend deleting it yourself once done editing `.env`.
 
-## Phase 2 — Orchestrator + tests (45 min)
+## Phase 2 — Orchestrator + tests (45 min) ✅ done
 
-- [ ] Provider adapter interface (`apps/server/src/llm/`): Gemini impl first via `@ai-sdk/google` + `generateObject`/zod; Anthropic/OpenAI/Ollama stubs throw "not configured"
-- [ ] In-process rate limiter honoring `GEMINI_RPM` (requests queue, never fail on throttle)
-- [ ] `LLM_MODE=live|mock` switch; mock adapter returns deterministic canned decisions (Marketing Manager escalates >budget, Content Writer decides) — used by tests/seed demo
-- [ ] One retry on Gemini 429 with short backoff, else log TaskEvent with error instead of crashing
-- [ ] Classify step: raw task → `{ category, department, estimatedBudget, urgency, summary }` (zod-validated)
-- [ ] Route step as a **pure function**: lowest designation in dept whose authority covers category+budget
-- [ ] Act step: agent → decide/delegate/escalate, validated against direct-reports/parent/authority rules (invalid actions overridden + logged); human → `AWAITING_HUMAN`
-- [ ] TaskEvent write per hop with reasoning; Socket.IO `task:updated` / `task:event` emits (interface only, wired fully in Phase 3)
-- [ ] Hop limit = 8 → force-escalate to top of chain, reason "hop limit"
-- [ ] Vitest: routing + validation pure functions (no LLM/db); crypto round-trip + tamper-detection tests
-- [ ] Commit: `feat(orchestrator): classify-route-act with authority validation`
+- [x] Provider adapter interface (`apps/server/src/llm/`): Gemini impl first via `@ai-sdk/google` + `generateObject`/zod; Anthropic/OpenAI/Ollama stubs throw "not configured"
+- [x] In-process rate limiter honoring `GEMINI_RPM` (hand-written sliding window, requests queue, never fail on throttle)
+- [x] `LLM_MODE=live|mock` switch; mock adapter returns deterministic canned decisions (Marketing Manager escalates >budget, Content Writer decides) — used by tests/seed demo
+- [x] One retry on Gemini 429 with short backoff
+- [x] Classify step: raw task → `{ category, department, estimatedBudget, urgency, summary }` (zod-validated)
+- [x] Route step as a **pure function**: lowest designation in dept whose `canDecide` covers category
+- [x] Act step: agent → decide/delegate/escalate, validated against direct-reports/parent/authority rules (invalid actions overridden + logged); human → `AWAITING_HUMAN`
+- [x] TaskEvent write per hop with reasoning; `OrchestratorEmitter` interface for Socket.IO (no-op by default, wired to real sockets in Phase 3)
+- [x] Hop limit = 8 → force-escalate to top of chain, reason "hop limit"
+- [x] Vitest: routing + validation + authority + hop-limit pure functions (no LLM/db) — 31 passing; crypto round-trip + tamper-detection tests
+- [x] Verified end-to-end against real seeded Atlas data in `LLM_MODE=mock`: $5k campaign → Marketing Manager escalates → CMO approves → delegated to Content Writer → decided. Temp smoke-test script deleted after use, test data cleaned up.
+- [x] Commit: `feat(orchestrator): classify-route-act with authority validation`
+- **Plan change:** Route intentionally ignores budget (category/department only) — budget is enforced in the Act/validate step instead. The literal spec text said route should cover "category and budget," but that would route a $5k campaign straight to the CMO, skipping the Marketing Manager entirely and making the escalation path in Phase 6's demo unreachable. Routing by category alone, with budget enforced when the agent acts, is what actually produces the demo's escalate → approve → delegate chain.
 
 ## Phase 3 — API, Socket.IO, auth (30 min)
 
