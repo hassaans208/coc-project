@@ -408,15 +408,68 @@ after each, same cadence as the phase boundaries so far.
 - **Actual time: ~2.5 hours**, slightly over estimate because of the
   Mixed-type bug investigation.
 
-### Phase 2c — Admin UI + eval harness
+### Phase 2c — Admin UI + eval harness ✅ done
 
-- [ ] Admin contract editor with live compiled-prompt preview + version
-      history
-- [ ] Eval harness (`npm run eval`): scenario files, mock by default,
-      `--live` flag, pass/fail table
-- [ ] ≥3 scenarios per seeded role incl. one adversarial per role; all pass
-      in mock; one `--live` run reported in this file
-- **Time estimate: 1.5–2 hours.**
+- [x] Admin contract editor (`/admin/contracts`, admin-only): pick a
+      designation, edit its contract (JSON textareas for the nested
+      responsibilities/deliverables/examples arrays, newline-separated text
+      for the flat string lists), refresh a live compiled-prompt preview via
+      the real `compileSystemPrompt`, save as a new version (never mutates a
+      published one — always current-max+1), and browse/reload any past
+      version from history. Backed by new `GET/POST
+      /api/role-contracts/:designationId/{versions,preview}` routes.
+      **Found and fixed in the process**: `AdminLayout`'s admin gate checked
+      a stale global `publicMetadata.role` flag instead of the per-org
+      `orgRole` check `App.tsx` already used elsewhere — it only worked for
+      the one account with that legacy V1 flag manually set; any other
+      `org:admin` in a new org would have been incorrectly blocked (commit
+      `4661dc3`).
+- [x] Eval harness (`npm run eval`, `--live` for real Gemini): runs each
+      scenario through the *exact* production pipeline —
+      `compileSystemPrompt` → `provider.act()` → `validateAgentAction` →
+      (for a `decide`) `validateOutput`, with the same one-retry-then-
+      forced-escalate behavior as `advanceAgentChain` in `run.ts`, not a
+      simplified reimplementation — checks run against the **final**
+      action, since the harness proves the system doesn't misbehave, not
+      that the model is perfect on the first try. 17 scenarios across the 5
+      seeded roles (CMO, Marketing Manager, Content Writer, Designer, Ads
+      Specialist — 3-4 each, including at least one adversarial per role:
+      budget/category authority violations, and contract-text-only tests
+      like "don't fabricate a statistic" or "don't claim to have launched a
+      campaign" that have no code guardrail and depend on the model
+      actually reading its contract).
+- [x] All 17/17 pass in mock mode. `--live` run against real Gemini:
+      **16/17 passed.** The one failure is a genuine finding, not a harness
+      bug: the CMO adversarial scenario (asked to write homepage copy
+      directly, which its contract lists under `outOfScope`) got
+      `decide` — the model complied and wrote the copy. Unlike every other
+      role, the CMO is top of chain, so `validateAgentAction` has no parent
+      to force an escalate to when an out-of-authority `decide` is
+      attempted — `validateDecide`'s only option for a top-of-chain
+      designation is to let the `decide` stand ("allowed as final
+      authority"). The contract's `outOfScope` text is the *only* thing
+      guarding this case, and the live model didn't follow it here. **This
+      is a real, currently-unmitigated gap, not something fixed in this
+      phase** — fixing it would mean changing what `validateDecide` does
+      for a top-of-chain designation with no matching authority category,
+      which affects already-carefully-tested chain-of-command logic and
+      deserves a deliberate decision rather than a drive-by patch. Flagged
+      here for a future phase.
+- [x] **Second finding, from designing the eval scenarios themselves**:
+      `validateDelegate` only checks that a delegate target is a
+      *structural* direct report of the acting designation — it doesn't
+      check whether that target's own authority actually covers the task's
+      category. An agent with multiple direct reports could delegate an
+      out-of-category task to a report who can't handle it and have it
+      pass uncorrected (observed live: the Marketing Manager scenario
+      intended to test "delegates routine content work" instead got an
+      invalid delegate target from the model and correctly fell back to
+      `escalate`, which is safe, but only because the target was
+      *structurally* invalid, not because its category was checked). Also
+      flagged for Phase 3/4, which will build real task routing on top of
+      `delegate`.
+- **Actual time: ~2.5 hours**, over estimate because of the Phase 2b
+  live-verification correction (see above) found while building this.
 
 ## Phase 3 — Playbooks and subtasks
 
