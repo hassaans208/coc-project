@@ -1,5 +1,13 @@
 import mongoose from "mongoose";
-import { Department, Designation, Recruit } from "./models/index.js";
+import { Department, Designation, Recruit, RoleContract } from "./models/index.js";
+import {
+  adsSpecialistContract,
+  cmoContract,
+  contentWriterContract,
+  designerContract,
+  marketingManagerContract,
+} from "./roleContractSeeds.js";
+import type { RoleContractPlain } from "./orchestrator/roleContractTypes.js";
 
 /**
  * Seeds the default Marketing department/hierarchy for one org. Safe to call
@@ -80,6 +88,21 @@ export async function seedOrgDefaults(orgId: string, cmoEmail: string): Promise<
         { session }
       );
 
+      const [adsSpecialistDesignation] = await Designation.create(
+        [
+          {
+            orgId,
+            title: "Ads Specialist",
+            department: marketing._id,
+            parent: managerDesignation._id,
+            authority: { maxBudget: 1_000, canDecide: ["targeting_plan"] },
+            basePrompt:
+              "You are the Ads Specialist. You propose targeting, budget and schedule for paid campaigns assigned to you by the Marketing Manager.",
+          },
+        ],
+        { session }
+      );
+
       const geminiModel = process.env.GEMINI_MODEL;
 
       await Recruit.create(
@@ -115,7 +138,35 @@ export async function seedOrgDefaults(orgId: string, cmoEmail: string): Promise<
             model: geminiModel,
             personaPrompt: "You produce concise visual direction for campaigns.",
           },
+          {
+            orgId,
+            type: "AGENT",
+            name: "Ads Specialist Agent",
+            email: `ads-specialist@agents.${orgId}.local`,
+            designation: adsSpecialistDesignation._id,
+            provider: "google",
+            model: geminiModel,
+            personaPrompt: "You are data-driven and specific about targeting and budget numbers.",
+          },
         ],
+        { session, ordered: true }
+      );
+
+      const contractsByDesignation: [mongoose.Types.ObjectId, RoleContractPlain][] = [
+        [cmoDesignation._id, cmoContract],
+        [managerDesignation._id, marketingManagerContract],
+        [writerDesignation._id, contentWriterContract],
+        [designerDesignation._id, designerContract],
+        [adsSpecialistDesignation._id, adsSpecialistContract],
+      ];
+
+      await RoleContract.create(
+        contractsByDesignation.map(([designation, contract]) => ({
+          orgId,
+          designation,
+          version: 1,
+          ...contract,
+        })),
         { session, ordered: true }
       );
     });
