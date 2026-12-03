@@ -30,6 +30,28 @@ export function tasksRouter(emitter: OrchestratorEmitter): Router {
     }
   });
 
+  // Backfill for the live chat/timeline feed, which otherwise only has
+  // events received over the socket since connecting — a full page reload
+  // would show an empty feed without this.
+  router.get("/recent-events", async (req, res, next) => {
+    try {
+      const limit = Math.min(Number(req.query.limit) || 200, 500);
+      const events = await TaskEvent.find().sort({ createdAt: -1 }).limit(limit);
+      res.json(events);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/:id/events", async (req, res, next) => {
+    try {
+      const events = await TaskEvent.find({ task: req.params.id }).sort({ createdAt: 1 });
+      res.json(events);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get("/:id", async (req, res, next) => {
     try {
       const task = await Task.findById(req.params.id);

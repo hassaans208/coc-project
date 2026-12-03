@@ -80,9 +80,15 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         refreshMyTasks().catch(() => {});
       });
 
-      const recruitList = await apiRequest<RecruitSummary[]>("/api/org/recruits", tokenRef.current);
+      const [recruitList, pastEvents] = await Promise.all([
+        apiRequest<RecruitSummary[]>("/api/org/recruits", tokenRef.current),
+        apiRequest<TaskEventRecord[]>("/api/tasks/recent-events", tokenRef.current),
+      ]);
       if (!active) return;
       setRecruits(new Map(recruitList.map((r) => [r._id, r])));
+      // Backfill so a page reload doesn't show an empty feed — pastEvents is
+      // already newest-first, matching how live socket events get prepended.
+      setEvents(pastEvents);
 
       await refreshMyTasks();
     })();
