@@ -67,13 +67,19 @@ Seed data note: CMO human recruit email = `amazonhm97@gmail.com`.
 - [x] Commit: `feat(api): express routes + authenticated socket.io`
 - **Plan change:** used a custom `requireApiAuth` (checks `getAuth(req).userId`, returns 401 JSON) instead of `@clerk/express`'s `requireAuth()`. Checked the installed source: `requireAuth()` redirects unauthenticated requests to a sign-in URL by default, which is correct for server-rendered pages but would send a fetch/socket client a 302 instead of a 401.
 
-## Phase 4 — Client chat, tasks, timeline (30 min)
+## Phase 4 — Client chat, tasks, timeline (30 min) ✅ done
 
-- [ ] Clerk provider wiring (`@clerk/clerk-react`), `socket.io-client` connecting with `getToken()`
-- [ ] Chat box as main interface: send task → orchestrator; live agent replies, routing updates, approval prompts in-stream
-- [ ] My tasks / approvals inbox: Approve / Reject / Delegate for `AWAITING_HUMAN`
-- [ ] Task timeline: live `TaskEvent` feed with reasoning
-- [ ] Commit: `feat(client): chat interface + approvals + timeline`
+- [x] Clerk provider wiring (`@clerk/clerk-react`), `socket.io-client` connecting with `getToken()`
+- [x] Chat box as main interface: send task → orchestrator; live agent replies, routing updates, approval prompts in-stream
+- [x] My tasks / approvals inbox: Approve / Reject / Delegate for `AWAITING_HUMAN`
+- [x] Task timeline: live `TaskEvent` feed with reasoning
+- [x] Commit: `feat(client): chat interface + approvals + timeline`
+- **Verified live in a real browser against real Gemini** (not just build/typecheck): signed in as the seeded CMO, sent "Run a $5,000 product launch campaign" through the chat, watched it route → escalate → await the CMO → approve → continue, all with live Gemini-generated reasoning.
+- **Three real bugs found and fixed during live testing, not caught by unit tests:**
+  1. `GEMINI_RPM` parsing: `Number("" ?? 10)` is `0` for an empty env var (nullish coalescing doesn't catch `""`), which silently blocked every LLM call forever. Fixed to fall back to 10 unless the parsed value is a finite positive number.
+  2. Added a 20s abort timeout + retry-on-503 ("model overloaded") to the Gemini adapter — confirmed via raw `curl` that Gemini's newest/hottest models return 503 under load, which without a timeout could hang a task for minutes.
+  3. **Correctness gap in `validateAgentAction`**: an agent could re-escalate an already-approved task forever, because the escalate validator checked only "is the target my parent," not whether the task was already approved. Observed live — Gemini escalated right back to the CMO after approval. Now forces `delegate` (or `decide` if no direct reports) once approved. Two new regression tests (33/33 passing total).
+- **Known live-LLM variability (not a bug):** Gemini sometimes judges the approved campaign broad enough to `decide` itself rather than `delegate` to the Content Writer — a defensible call, since one writer can't "run a campaign." Per user decision, Phase 6 will let live judgment stand rather than force a scripted outcome.
 
 ## Phase 5 — Admin pages + credentials (40 min)
 
