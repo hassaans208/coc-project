@@ -358,7 +358,7 @@ export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter
   }
 }
 
-export type HumanDecisionType = "APPROVE" | "REJECT" | "DELEGATE";
+export type HumanDecisionType = "APPROVE" | "REJECT" | "DELEGATE" | "ANSWER";
 
 export interface HumanDecisionInput {
   type: HumanDecisionType;
@@ -385,6 +385,35 @@ export async function resumeFromHuman(
     await task.save();
     await emitter.taskUpdated(task);
     await logEvent(orgId, task._id, "REJECTED", humanRecruit.id, null, decision.reasoning, emitter);
+    return task;
+  }
+
+  if (decision.type === "ANSWER") {
+    const lastAsk = await TaskEvent.findOne({ orgId, task: task._id, action: "ASKED", to: humanRecruitDoc._id }).sort({
+      createdAt: -1,
+    });
+    if (!lastAsk?.from) throw new Error("No pending question found for this task");
+
+    const askingRecruit = await Recruit.findOne({ _id: lastAsk.from, orgId });
+    if (!askingRecruit) throw new Error("The recruit that asked this question no longer exists");
+
+    const payload = getPayload(task);
+    if (payload) {
+      // Append rather than overwrite, so the asking agent's next act() call
+      // sees both the original request and the answer as context.
+      payload.awaitingQuestion = undefined;
+      task.payload = payload;
+    }
+    task.description = `${task.description}\n\nQ: ${lastAsk.reasoning}\nA: ${decision.reasoning}`;
+    task.currentAssignee = askingRecruit._id;
+    task.status = "IN_PROGRESS";
+    await task.save();
+    await emitter.taskUpdated(task);
+    await logEvent(orgId, task._id, "ANSWERED", humanRecruit.id, askingRecruit._id.toString(), decision.reasoning, emitter);
+
+    if (askingRecruit.type === "AGENT") {
+      await advanceAgentChain(task, emitter);
+    }
     return task;
   }
 

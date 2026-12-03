@@ -110,6 +110,20 @@ export function tasksRouter(emitter: OrchestratorEmitter): Router {
     }
   });
 
+  router.post("/:id/answer", async (req, res, next) => {
+    try {
+      const body = decisionSchema.parse(req.body);
+      if (!body.reasoning) {
+        res.status(400).json({ error: "reasoning (the answer text) is required" });
+        return;
+      }
+      const task = await resumeFromHuman(req.orgId!, req.params.id, { type: "ANSWER", ...body }, emitter);
+      res.json(task);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post("/:id/delegate", async (req, res, next) => {
     try {
       const body = decisionSchema.parse(req.body);
