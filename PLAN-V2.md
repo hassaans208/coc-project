@@ -154,31 +154,31 @@ database is full or empty.
       run's events — was still shown
 - **Actual time: ~15 min**, in line with the estimate.
 
-## Phase 1 — Multi-company (Clerk Organizations)
+## Phase 1 — Multi-company (Clerk Organizations) ✅ done
 
-- [ ] Reset step: ask before dropping anything, report exact
+- [x] Reset step: ask before dropping anything, report exact
       collections/counts to be removed, then clear the dev database
-- [ ] Add `orgId: string` (required, indexed) to Department, Designation,
+- [x] Add `orgId: string` (required, indexed) to Department, Designation,
       Recruit, ApiCredential, Task, TaskEvent, Room, Message
-- [ ] Change `Department.name` and `Recruit.email` unique indexes to
+- [x] Change `Department.name` and `Recruit.email` unique indexes to
       compound `{ name, orgId }` / `{ email, orgId }`
-- [ ] Mongoose plugin, **commit 1 (warn mode)**: require `orgId` on schema;
+- [x] Mongoose plugin, **commit 1 (warn mode)**: require `orgId` on schema;
       hook into query middleware (`find`/`findOne`/`findOneAndUpdate`/
       `findOneAndDelete`/`deleteMany`/`updateMany`/`countDocuments`) plus a
       separate check for `aggregate` pipelines (different mechanism than
       query middleware — needs its own `$match` inspection), and **log**
       (file + model + query) every call missing `orgId` instead of throwing
-- [ ] Fix every call site the warn-mode log surfaces (expect ~45, per the
+- [x] Fix every call site the warn-mode log surfaces (expect ~45, per the
       grep in the conflicts section) until the warning count is zero and
       `npm test` passes
-- [ ] Mongoose plugin, **commit 2 (strict mode)**: flip warn to throw
-- [ ] `npm run seed -- --org <orgId>`: seed script takes an org id param
+- [x] Mongoose plugin, **commit 2 (strict mode)**: flip warn to throw
+- [x] `npm run seed -- --org <orgId>`: seed script takes an org id param
       instead of running unparameterized (manual/dev use)
-- [ ] Request middleware: extract `orgId`/`orgRole` from Clerk `getAuth(req)`
+- [x] Request middleware: extract `orgId`/`orgRole` from Clerk `getAuth(req)`
       (organization claims land in `auth.orgId`/`auth.orgRole` on the
       `@clerk/express` auth object once Organizations are enabled); 403 with
       a clear message if no active org
-- [ ] Server-side lazy auto-seed: same middleware checks whether
+- [x] Server-side lazy auto-seed: same middleware checks whether
       `Department` has any doc for this `orgId`; if not, runs the default
       seed for it before continuing. Idempotent under concurrent requests
       via a unique `{ name, orgId }` index + upsert, not check-then-insert.
@@ -188,17 +188,17 @@ database is full or empty.
       upsert/unique-index remains the actual correctness guarantee for
       concurrent first-requests — the in-memory Set is a fast-path for every
       request after that, not a substitute for it.
-- [ ] Update `linkRecruit` (`auth/middleware.ts`) and `resolveRecruitId`
+- [x] Update `linkRecruit` (`auth/middleware.ts`) and `resolveRecruitId`
       (`sockets/index.ts`) to match `{ email, orgId: activeOrgId }`, not
       email alone
-- [ ] Socket.IO: same org check on handshake; rooms become
+- [x] Socket.IO: same org check on handshake; rooms become
       `org:<orgId>:recruit:<id>`; org admins additionally join
       `org:<orgId>:admins` on connect. Fix the two global `io.emit` calls in
       `sockets/index.ts` per the within-org visibility rule below instead of
       a flat `io.to(`org:<orgId>`)` broadcast (needs the task's `orgId` and
       its visible-recruit set available at emit time — `OrchestratorEmitter`
       call sites in `orchestrator/run.ts` will need to pass both through)
-- [ ] **Within-org event visibility** (new scope, not just cross-org
+- [x] **Within-org event visibility** (new scope, not just cross-org
       isolation): `org:admin` sees every event in their org; a regular
       member sees events only for tasks where they are the creator, the
       current assignee, or appear as `from`/`to` in any of that task's
@@ -214,24 +214,24 @@ database is full or empty.
         visible recruit for that specific task — computed the same way as
         the HTTP path, not a separate implementation. Socket.IO dedupes
         automatically for a client in more than one targeted room.
-- [ ] Replace `requireAdmin` to check `auth.orgRole === "org:admin"` instead
+- [x] Replace `requireAdmin` to check `auth.orgRole === "org:admin"` instead
       of `publicMetadata.role`
-- [ ] Client: `<OrganizationSwitcher />` in the header; "create your
+- [x] Client: `<OrganizationSwitcher />` in the header; "create your
       company" prompt when there's no active org (creating the Clerk org
       is enough — the server lazy-seeds it on the next request, no client
       call needed)
-- [ ] Client: when the active org changes (switching in
+- [x] Client: when the active org changes (switching in
       `<OrganizationSwitcher />`), disconnect the existing socket and
       reconnect with a fresh token so the client only joins the new org's
       rooms — never stays subscribed to the previous org's `recruit:<id>`
       room
-- [ ] Tests: two orgs, identical data, every route proven not to leak
+- [x] Tests: two orgs, identical data, every route proven not to leak
       across them; a query without `orgId` throws (in strict mode); **within
       one org**, a non-admin member only sees `recent-events` for tasks
       they created/are assigned to/appear in, a second non-admin member
       with no connection to those tasks sees none of them, and an
       `org:admin` sees all of them
-- [ ] Manual: two browser profiles / two orgs, confirm recruits, tasks, and
+- [x] Manual: two browser profiles / two orgs, confirm recruits, tasks, and
       socket events never cross; **re-link the CMO recruit by signing in
       again with its seeded email** after the reset; **switch orgs in one
       browser profile and confirm the socket reconnects and stops receiving
@@ -240,6 +240,41 @@ database is full or empty.
 - **Time estimate: 3–4 hours** (bumped from 2–3: the within-org visibility
   rule touches both the REST backfill and the socket emit path, not just
   the org-level scoping).
+
+**Biggest finding, found live rather than in any test: socket auth was
+completely broken for real Clerk organizations.** Creating a task from the
+chat UI — the app's primary interface — silently did nothing: no error
+anywhere, the input just stuck in "sending" forever. Root cause: Clerk's v2
+session tokens nest org claims compactly as `{ o: { id, rol, slg } }`
+instead of the flat `org_id`/`org_role` shape documented in older type
+defs. `@clerk/express`'s `clerkMiddleware()`/`getAuth()` normalize this
+automatically for HTTP requests — which is exactly why every REST route
+worked fine and masked the bug — but the socket handshake has no Express
+req/res for that normalization to run against, so the raw `verifyToken()`
+call saw the token exactly as issued and found no `org_id`. Neither side
+surfaced anything: socket.io-client doesn't log a `connect_error` by
+default, and the app had no listener for one. Fixed with an
+`extractOrgClaims()` helper (reads the nested shape, falls back to the old
+flat one) and a permanent `connect_error` listener in `lib/socket.ts` —
+this bug would have been much faster to find with that listener already in
+place, which is exactly the argument for leaving it there now.
+
+Also found live: `Recruit.find().populate("designation")` issues its own
+internal `Designation` query keyed only by `_id`, bypassing the outer
+query's `orgId` filter entirely — invisible to the original grep since it's
+generated by Mongoose, not written by hand. Fixed with populate's `match`
+option; confirmed fixed by the warning disappearing under real two-org
+traffic, not just by reading the diff.
+
+**Verification was live against two real Clerk organizations** ("Demo's
+Organization" and a second one created during this session), not just
+against the automated test suite: org creation, lazy-seed, chat task
+creation through live Gemini, every admin page, org switching with a
+confirmed clean socket reconnect, and confirmed bidirectional isolation —
+switching back to the first org showed zero trace of the second org's task,
+and vice versa. Zero `orgScope` warnings logged across the entire session
+after the two fixes above landed, which is what justified flipping the
+plugin to strict mode.
 
 ## Phase 2 — Role Contracts
 
