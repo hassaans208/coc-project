@@ -7,5 +7,6 @@ export default defineConfig({
     // network; the 5s default is too tight for a few sequential createTask
     // round-trips even in LLM_MODE=mock.
     testTimeout: 15000,
+    hookTimeout: 20000,
   },
 });
