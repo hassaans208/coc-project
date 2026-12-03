@@ -139,17 +139,20 @@ database is full or empty.
 
 ---
 
-## Phase 0 — Fix v1 gap: timeline survives reload
+## Phase 0 — Fix v1 gap: timeline survives reload ✅ done
 
-- [ ] `GET /api/tasks/:id/events` route (events for one task, already have
-      the model query pattern from the existing `GET /api/tasks/:id`)
-- [ ] Client: fetch and seed `events` state from this endpoint on
-      `TimelinePage` mount (and/or when opening a specific task), merging
-      with the live socket feed rather than replacing it
-- [ ] Acceptance (run it, don't just read it): create a task, reload the
-      page, confirm the full timeline — not just post-reload events — is
-      still shown
-- **Time estimate: 15–20 min.**
+- [x] `GET /api/tasks/:id/events` route
+- [x] `GET /api/tasks/recent-events` (backfill for the global live feed —
+      not in the original checklist, but needed: the chat/timeline feed
+      isn't scoped to one task, it's a global stream of recent events, so
+      the single-task endpoint alone doesn't fix the reload problem)
+- [x] Client: `AppDataContext` seeds `events` state from `recent-events` on
+      mount, before the live socket feed starts prepending new ones
+- [x] Acceptance verified live in a browser (not just read): created a task,
+      let it run to completion, did a full page reload, confirmed the
+      entire event trail — the new task's events and the earlier demo
+      run's events — was still shown
+- **Actual time: ~15 min**, in line with the estimate.
 
 ## Phase 1 — Multi-company (Clerk Organizations)
 
