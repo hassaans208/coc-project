@@ -5,7 +5,10 @@ import type { ActContext, AgentAction, DesignationPlain, ValidationOutcome } fro
  * Enforces chain-of-command rules on an agent's proposed action:
  * - "decide" is only valid within the designation's own authority (category + budget),
  *   unless a superior already approved this task's budget.
- * - "escalate" may only target the direct parent.
+ * - "escalate" may only target the direct parent, and is never valid once a
+ *   superior has already approved the budget (an LLM will sometimes escalate
+ *   again anyway — observed live — which would otherwise loop the task back
+ *   up to the same approver forever).
  * - "delegate" may only target a direct report.
  * Invalid actions are corrected by these rules rather than trusted as-is.
  */
@@ -19,7 +22,7 @@ export function validateAgentAction(
     return validateDecide(rawAction, actingDesignation, context);
   }
   if (rawAction.action === "escalate") {
-    return validateEscalate(rawAction, actingDesignation);
+    return validateEscalate(rawAction, actingDesignation, allDesignations, context);
   }
   if (rawAction.action === "delegate") {
     return validateDelegate(rawAction, actingDesignation, allDesignations);
@@ -48,12 +51,37 @@ function validateDecide(rawAction: AgentAction, designation: DesignationPlain, c
   };
 }
 
-function validateEscalate(rawAction: AgentAction, designation: DesignationPlain): ValidationOutcome {
+function validateEscalate(
+  rawAction: AgentAction,
+  designation: DesignationPlain,
+  allDesignations: DesignationPlain[],
+  context: ActContext
+): ValidationOutcome {
   if (!designation.parentId) {
     return {
       action: { action: "decide", reasoning: rawAction.reasoning, output: rawAction.output },
       wasOverridden: true,
       overrideReason: "no parent to escalate to; forced decide",
+    };
+  }
+
+  if (context.approved) {
+    const directReports = getDirectReports(designation, allDesignations);
+    if (directReports.length > 0) {
+      return {
+        action: {
+          action: "delegate",
+          targetDesignationId: directReports[0].id,
+          reasoning: rawAction.reasoning,
+        },
+        wasOverridden: true,
+        overrideReason: "budget already approved; re-escalation suppressed, forced delegate to a direct report",
+      };
+    }
+    return {
+      action: { action: "decide", reasoning: rawAction.reasoning, output: rawAction.output },
+      wasOverridden: true,
+      overrideReason: "budget already approved; re-escalation suppressed, forced decide",
     };
   }
 

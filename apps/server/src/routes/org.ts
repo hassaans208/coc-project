@@ -22,6 +22,17 @@ export function orgRouter(): Router {
     }
   });
 
+  // Minimal directory (name/type only) so chat/timeline can render human-readable
+  // labels without requiring admin rights, unlike the full /api/recruits list.
+  router.get("/recruits", async (_req, res, next) => {
+    try {
+      const recruits = await Recruit.find().select("name type designation");
+      res.json(recruits);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get("/chart", async (_req, res, next) => {
     try {
       const [designations, recruits] = await Promise.all([Designation.find(), Recruit.find()]);

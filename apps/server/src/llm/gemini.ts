@@ -23,7 +23,8 @@ let limiter: RateLimiter | null = null;
 
 function getLimiter(): RateLimiter {
   if (!limiter) {
-    const rpm = Number(process.env.GEMINI_RPM ?? 10);
+    const parsed = Number(process.env.GEMINI_RPM);
+    const rpm = Number.isFinite(parsed) && parsed > 0 ? parsed : 10;
     limiter = new RateLimiter(rpm);
   }
   return limiter;
@@ -37,12 +38,16 @@ function getModel() {
   return google(modelName);
 }
 
+// 429 = rate limited; 503 = Gemini's own "model overloaded" response, observed
+// in practice even for valid, available models under heavy demand.
+const RETRYABLE_STATUSES = new Set([429, 503]);
+
 async function withRetry429<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
     const status = (err as { statusCode?: number; status?: number })?.statusCode ?? (err as { status?: number })?.status;
-    if (status === 429) {
+    if (status !== undefined && RETRYABLE_STATUSES.has(status)) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
       return fn();
     }
@@ -71,11 +76,15 @@ function buildActPrompt(input: ActInput): string {
       : "You have no direct reports.",
     `Task: "${input.task.title}" — ${input.task.description}`,
     `Category: ${input.task.category}. Estimated budget: ${input.task.estimatedBudget}.`,
-    input.task.approved ? "This task's budget has already been approved by a superior." : "",
+    input.task.approved
+      ? "This task's budget has already been approved by a superior. Do NOT escalate for budget reasons. If you have a direct report suited to executing this work, delegate it to them; otherwise decide yourself."
+      : "",
     "Respond with one action: \"decide\" (you handle it yourself), \"delegate\" (hand it to a direct report by designationId), or \"escalate\" (send it to your boss by designationId). Include your reasoning.",
   ];
   return lines.filter(Boolean).join("\n");
 }
+
+const REQUEST_TIMEOUT_MS = 20_000;
 
 export const geminiProvider: LlmProvider = {
   async classify(input: ClassifyInput): Promise<ClassifyResult> {
@@ -86,6 +95,7 @@ export const geminiProvider: LlmProvider = {
           model: getModel(),
           schema: classifySchema,
           prompt: buildClassifyPrompt(input),
+          abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         })
       )
     );
@@ -101,6 +111,7 @@ export const geminiProvider: LlmProvider = {
           model: getModel(),
           schema: actSchema,
           prompt: buildActPrompt(input),
+          abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         })
       )
     );

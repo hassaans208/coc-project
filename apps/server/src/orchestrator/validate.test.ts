@@ -81,6 +81,29 @@ describe("validateAgentAction — escalate", () => {
     expect(outcome.action.targetDesignationId).toBe(cmo.id);
   });
 
+  it("suppresses a redundant escalate once the budget is already approved, forcing delegate instead (observed live against Gemini)", () => {
+    const outcome = validateAgentAction(
+      { action: "escalate", targetDesignationId: cmo.id, reasoning: "budget exceeds my authority, escalating anyway" },
+      manager,
+      allDesignations,
+      { category: "campaign", estimatedBudget: 5000, approved: true }
+    );
+    expect(outcome.wasOverridden).toBe(true);
+    expect(outcome.action.action).toBe("delegate");
+    expect([writer.id, designer.id]).toContain(outcome.action.targetDesignationId);
+  });
+
+  it("suppresses a redundant escalate when approved and forces decide if there are no direct reports", () => {
+    const outcome = validateAgentAction(
+      { action: "escalate", targetDesignationId: manager.id, reasoning: "still escalating" },
+      writer,
+      allDesignations,
+      { category: "content_draft", estimatedBudget: 5000, approved: true }
+    );
+    expect(outcome.wasOverridden).toBe(true);
+    expect(outcome.action.action).toBe("decide");
+  });
+
   it("forces decide when escalate is attempted from the top of the chain", () => {
     const outcome = validateAgentAction(
       { action: "escalate", reasoning: "nowhere to go" },
