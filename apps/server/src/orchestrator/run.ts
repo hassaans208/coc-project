@@ -1,0 +1,334 @@
+import type { HydratedDocument, Types } from "mongoose";
+import { getLlmProvider } from "../llm/index.js";
+import { Department, Designation, Recruit, Task, TaskEvent } from "../models/index.js";
+import type { TaskDoc } from "../models/Task.js";
+import type { TaskEventAction } from "../models/TaskEvent.js";
+import { getDirectReports, getTopOfChain, isWithinAuthority } from "./authority.js";
+import { toPlainDesignation, toPlainRecruit } from "./converters.js";
+import { noopEmitter, type OrchestratorEmitter } from "./emitter.js";
+import { hasExceededHopLimit } from "./hopLimit.js";
+import { routeToDesignation } from "./route.js";
+import type { DesignationPlain, RecruitPlain } from "./types.js";
+import { validateAgentAction } from "./validate.js";
+
+interface TaskPayload {
+  category: string;
+  department: string;
+  estimatedBudget: number;
+  urgency: string;
+  summary: string;
+  approved: boolean;
+  output?: string;
+}
+
+function getPayload(task: HydratedDocument<TaskDoc>): TaskPayload | null {
+  return (task.payload as TaskPayload | undefined) ?? null;
+}
+
+async function logEvent(
+  taskId: Types.ObjectId,
+  action: TaskEventAction,
+  from: string | null,
+  to: string | null,
+  reasoning: string,
+  emitter: OrchestratorEmitter
+) {
+  const event = await TaskEvent.create({
+    task: taskId,
+    action,
+    from: from ?? undefined,
+    to: to ?? undefined,
+    reasoning,
+  });
+  emitter.taskEvent(event);
+}
+
+async function loadAllDesignations(): Promise<DesignationPlain[]> {
+  const docs = await Designation.find();
+  return docs.map(toPlainDesignation);
+}
+
+async function findRecruitForDesignation(designationId: string): Promise<HydratedDocument<import("../models/Recruit.js").RecruitDoc> | null> {
+  return Recruit.findOne({ designation: designationId });
+}
+
+interface CreateTaskInput {
+  title: string;
+  description: string;
+  createdBy: string;
+}
+
+export async function createTask(input: CreateTaskInput, emitter: OrchestratorEmitter = noopEmitter): Promise<HydratedDocument<TaskDoc>> {
+  const task = await Task.create({
+    title: input.title,
+    description: input.description,
+    status: "PENDING",
+    currentAssignee: null,
+    createdBy: input.createdBy,
+    hops: 0,
+  });
+  emitter.taskUpdated(task);
+  await logEvent(task._id, "CREATED", null, null, "Task created", emitter);
+
+  const departments = await Department.find();
+  const allDesignations = await loadAllDesignations();
+  const categories = Array.from(new Set(allDesignations.flatMap((d) => d.authority.canDecide)));
+
+  const classification = await getLlmProvider().classify({
+    rawText: `${input.title}\n${input.description}`,
+    departments: departments.map((d) => d.name),
+    categories,
+  });
+
+  const matchedDepartment =
+    departments.find((d) => d.name.toLowerCase() === classification.department.toLowerCase()) ?? departments[0];
+
+  if (!matchedDepartment) {
+    task.status = "REJECTED";
+    await task.save();
+    emitter.taskUpdated(task);
+    await logEvent(task._id, "REJECTED", null, null, "No department exists to route this task", emitter);
+    return task;
+  }
+
+  const designation = routeToDesignation(
+    { category: classification.category, departmentId: matchedDepartment._id.toString() },
+    allDesignations
+  );
+
+  if (!designation) {
+    task.status = "REJECTED";
+    await task.save();
+    emitter.taskUpdated(task);
+    await logEvent(task._id, "REJECTED", null, null, `No designation in ${matchedDepartment.name} covers category "${classification.category}"`, emitter);
+    return task;
+  }
+
+  const recruit = await findRecruitForDesignation(designation.id);
+  if (!recruit) {
+    task.status = "REJECTED";
+    await task.save();
+    emitter.taskUpdated(task);
+    await logEvent(task._id, "REJECTED", null, null, `No recruit fills designation "${designation.title}"`, emitter);
+    return task;
+  }
+
+  task.payload = {
+    category: classification.category,
+    department: matchedDepartment.name,
+    estimatedBudget: classification.estimatedBudget,
+    urgency: classification.urgency,
+    summary: classification.summary,
+    approved: false,
+  } satisfies TaskPayload;
+  task.currentAssignee = recruit._id;
+  task.status = recruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS";
+  await task.save();
+  emitter.taskUpdated(task);
+  await logEvent(task._id, "ROUTED", null, recruit._id.toString(), classification.summary, emitter);
+
+  if (recruit.type === "AGENT") {
+    await advanceAgentChain(task, emitter);
+  }
+
+  return task;
+}
+
+async function escalateToTopOfChain(task: HydratedDocument<TaskDoc>, fromRecruit: RecruitPlain, allDesignations: DesignationPlain[], emitter: OrchestratorEmitter) {
+  const actingDesignation = allDesignations.find((d) => d.id === fromRecruit.designationId)!;
+  const top = getTopOfChain(actingDesignation, allDesignations);
+  const topRecruit = await findRecruitForDesignation(top.id);
+
+  task.status = "ESCALATED";
+  task.currentAssignee = topRecruit?._id ?? null;
+  await task.save();
+  emitter.taskUpdated(task);
+  await logEvent(
+    task._id,
+    "ESCALATED",
+    fromRecruit.id,
+    topRecruit?._id.toString() ?? null,
+    "Hop limit reached — force-escalated to the top of the chain of command",
+    emitter
+  );
+}
+
+export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter: OrchestratorEmitter = noopEmitter): Promise<void> {
+  const allDesignations = await loadAllDesignations();
+
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    const payload = getPayload(task);
+    if (!payload || !task.currentAssignee) return;
+
+    const recruitDoc = await Recruit.findById(task.currentAssignee);
+    if (!recruitDoc || recruitDoc.type !== "AGENT") return;
+
+    if (hasExceededHopLimit(task.hops)) {
+      await escalateToTopOfChain(task, toPlainRecruit(recruitDoc), allDesignations, emitter);
+      return;
+    }
+
+    const recruit = toPlainRecruit(recruitDoc);
+    const designation = allDesignations.find((d) => d.id === recruit.designationId)!;
+    const bossDesignation = designation.parentId ? allDesignations.find((d) => d.id === designation.parentId) ?? null : null;
+    const directReports = getDirectReports(designation, allDesignations);
+
+    const rawAction = await getLlmProvider(recruit.provider).act({
+      designationTitle: designation.title,
+      basePrompt: designation.basePrompt,
+      personaPrompt: recruit.personaPrompt,
+      authority: designation.authority,
+      boss: bossDesignation ? { designationId: bossDesignation.id, title: bossDesignation.title } : null,
+      directReports: directReports.map((d) => ({ designationId: d.id, title: d.title })),
+      task: {
+        title: task.title,
+        description: task.description,
+        category: payload.category,
+        estimatedBudget: payload.estimatedBudget,
+        approved: payload.approved,
+      },
+    });
+
+    const outcome = validateAgentAction(rawAction, designation, allDesignations, {
+      category: payload.category,
+      estimatedBudget: payload.estimatedBudget,
+      approved: payload.approved,
+    });
+
+    const reasoning = outcome.wasOverridden
+      ? `${outcome.action.reasoning} (overridden: ${outcome.overrideReason})`
+      : outcome.action.reasoning;
+
+    if (outcome.action.action === "decide") {
+      task.status = "DONE";
+      payload.output = outcome.action.output;
+      task.payload = payload;
+      await task.save();
+      emitter.taskUpdated(task);
+      await logEvent(task._id, "DECIDED", recruit.id, null, reasoning, emitter);
+      return;
+    }
+
+    const targetDesignation = allDesignations.find((d) => d.id === outcome.action.targetDesignationId);
+    if (!targetDesignation) {
+      await escalateToTopOfChain(task, recruit, allDesignations, emitter);
+      return;
+    }
+
+    const targetRecruit = await findRecruitForDesignation(targetDesignation.id);
+    if (!targetRecruit) {
+      task.status = "REJECTED";
+      await task.save();
+      emitter.taskUpdated(task);
+      await logEvent(task._id, "REJECTED", recruit.id, null, `No recruit fills designation "${targetDesignation.title}"`, emitter);
+      return;
+    }
+
+    task.currentAssignee = targetRecruit._id;
+    task.hops += 1;
+    const action = outcome.action.action === "escalate" ? "ESCALATED" : "DELEGATED";
+    task.status = targetRecruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS";
+    await task.save();
+    emitter.taskUpdated(task);
+    await logEvent(task._id, action, recruit.id, targetRecruit._id.toString(), reasoning, emitter);
+
+    if (targetRecruit.type === "HUMAN") {
+      return;
+    }
+    // loop continues for the next agent hop
+  }
+}
+
+export type HumanDecisionType = "APPROVE" | "REJECT" | "DELEGATE";
+
+export interface HumanDecisionInput {
+  type: HumanDecisionType;
+  targetDesignationId?: string;
+  reasoning: string;
+}
+
+export async function resumeFromHuman(
+  taskId: string,
+  decision: HumanDecisionInput,
+  emitter: OrchestratorEmitter = noopEmitter
+): Promise<HydratedDocument<TaskDoc>> {
+  const task = await Task.findById(taskId);
+  if (!task) throw new Error("Task not found");
+  if (task.status !== "AWAITING_HUMAN") throw new Error("Task is not awaiting a human decision");
+
+  const humanRecruitDoc = await Recruit.findById(task.currentAssignee);
+  if (!humanRecruitDoc) throw new Error("Current assignee not found");
+  const humanRecruit = toPlainRecruit(humanRecruitDoc);
+
+  if (decision.type === "REJECT") {
+    task.status = "REJECTED";
+    await task.save();
+    emitter.taskUpdated(task);
+    await logEvent(task._id, "REJECTED", humanRecruit.id, null, decision.reasoning, emitter);
+    return task;
+  }
+
+  if (decision.type === "APPROVE") {
+    const payload = getPayload(task);
+    if (payload) {
+      payload.approved = true;
+      task.payload = payload;
+    }
+
+    const lastEscalation = await TaskEvent.findOne({ task: task._id, action: "ESCALATED", to: humanRecruitDoc._id }).sort({ createdAt: -1 });
+
+    if (lastEscalation?.from) {
+      const escalatorRecruit = await Recruit.findById(lastEscalation.from);
+      if (escalatorRecruit) {
+        task.currentAssignee = escalatorRecruit._id;
+        task.status = "IN_PROGRESS";
+        await task.save();
+        emitter.taskUpdated(task);
+        await logEvent(task._id, "APPROVED", humanRecruit.id, escalatorRecruit._id.toString(), decision.reasoning, emitter);
+        if (escalatorRecruit.type === "AGENT") {
+          await advanceAgentChain(task, emitter);
+        }
+        return task;
+      }
+    }
+
+    task.status = "DONE";
+    if (payload) payload.output = decision.reasoning;
+    task.payload = payload ?? task.payload;
+    await task.save();
+    emitter.taskUpdated(task);
+    await logEvent(task._id, "APPROVED", humanRecruit.id, null, decision.reasoning, emitter);
+    return task;
+  }
+
+  // DELEGATE
+  const allDesignations = await loadAllDesignations();
+  const humanDesignation = allDesignations.find((d) => d.id === humanRecruit.designationId)!;
+  const outcome = validateAgentAction(
+    { action: "delegate", targetDesignationId: decision.targetDesignationId, reasoning: decision.reasoning },
+    humanDesignation,
+    allDesignations,
+    { category: getPayload(task)?.category ?? "", estimatedBudget: getPayload(task)?.estimatedBudget ?? 0, approved: true }
+  );
+
+  if (outcome.action.action !== "delegate" || !outcome.action.targetDesignationId) {
+    throw new Error("Could not resolve a valid delegate target");
+  }
+
+  const targetRecruit = await findRecruitForDesignation(outcome.action.targetDesignationId);
+  if (!targetRecruit) throw new Error("No recruit fills the delegate target designation");
+
+  task.currentAssignee = targetRecruit._id;
+  task.hops += 1;
+  task.status = targetRecruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS";
+  await task.save();
+  emitter.taskUpdated(task);
+  await logEvent(task._id, "DELEGATED", humanRecruit.id, targetRecruit._id.toString(), decision.reasoning, emitter);
+
+  if (targetRecruit.type === "AGENT") {
+    await advanceAgentChain(task, emitter);
+  }
+
+  return task;
+}

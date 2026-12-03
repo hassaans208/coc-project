@@ -1,0 +1,110 @@
+import { google } from "@ai-sdk/google";
+import { generateObject } from "ai";
+import { z } from "zod";
+import { RateLimiter } from "./rateLimiter.js";
+import type { ActInput, AgentAction, ClassifyInput, ClassifyResult, LlmProvider } from "./types.js";
+
+const classifySchema = z.object({
+  category: z.string(),
+  department: z.string(),
+  estimatedBudget: z.number(),
+  urgency: z.enum(["LOW", "MEDIUM", "HIGH"]),
+  summary: z.string(),
+});
+
+const actSchema = z.object({
+  action: z.enum(["decide", "delegate", "escalate"]),
+  targetDesignationId: z.string().optional(),
+  reasoning: z.string(),
+  output: z.string().optional(),
+});
+
+let limiter: RateLimiter | null = null;
+
+function getLimiter(): RateLimiter {
+  if (!limiter) {
+    const rpm = Number(process.env.GEMINI_RPM ?? 10);
+    limiter = new RateLimiter(rpm);
+  }
+  return limiter;
+}
+
+function getModel() {
+  const modelName = process.env.GEMINI_MODEL;
+  if (!modelName) {
+    throw new Error("GEMINI_MODEL is not set");
+  }
+  return google(modelName);
+}
+
+async function withRetry429<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    const status = (err as { statusCode?: number; status?: number })?.statusCode ?? (err as { status?: number })?.status;
+    if (status === 429) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      return fn();
+    }
+    throw err;
+  }
+}
+
+function buildClassifyPrompt(input: ClassifyInput): string {
+  return [
+    "Classify this task request into structured JSON.",
+    `Valid departments: ${input.departments.join(", ")}`,
+    `Known categories (reuse one if it fits, else propose a short snake_case category): ${input.categories.join(", ")}`,
+    `Task: """${input.rawText}"""`,
+  ].join("\n");
+}
+
+function buildActPrompt(input: ActInput): string {
+  const lines = [
+    `You are the ${input.designationTitle}.`,
+    input.basePrompt,
+    input.personaPrompt ?? "",
+    `Your authority: max budget ${input.authority.maxBudget}, categories you can decide: ${input.authority.canDecide.join(", ")}.`,
+    input.boss ? `Your boss: ${input.boss.title} (designationId: ${input.boss.designationId}).` : "You are at the top of the chain of command.",
+    input.directReports.length > 0
+      ? `Your direct reports: ${input.directReports.map((r) => `${r.title} (designationId: ${r.designationId})`).join(", ")}.`
+      : "You have no direct reports.",
+    `Task: "${input.task.title}" — ${input.task.description}`,
+    `Category: ${input.task.category}. Estimated budget: ${input.task.estimatedBudget}.`,
+    input.task.approved ? "This task's budget has already been approved by a superior." : "",
+    "Respond with one action: \"decide\" (you handle it yourself), \"delegate\" (hand it to a direct report by designationId), or \"escalate\" (send it to your boss by designationId). Include your reasoning.",
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
+export const geminiProvider: LlmProvider = {
+  async classify(input: ClassifyInput): Promise<ClassifyResult> {
+    const start = Date.now();
+    const { object } = await getLimiter().schedule(() =>
+      withRetry429(() =>
+        generateObject({
+          model: getModel(),
+          schema: classifySchema,
+          prompt: buildClassifyPrompt(input),
+        })
+      )
+    );
+    console.log(`[llm] classify ${Date.now() - start}ms, queue=${getLimiter().queueLength}`);
+    return object;
+  },
+
+  async act(input: ActInput): Promise<AgentAction> {
+    const start = Date.now();
+    const { object } = await getLimiter().schedule(() =>
+      withRetry429(() =>
+        generateObject({
+          model: getModel(),
+          schema: actSchema,
+          prompt: buildActPrompt(input),
+        })
+      )
+    );
+    console.log(`[llm] act ${Date.now() - start}ms, queue=${getLimiter().queueLength}`);
+    return object;
+  },
+};
