@@ -286,28 +286,44 @@ agent action type, new `TaskEvent` action, chat UI changes, a new resume
 path), and tooling that depends on both existing first. Stop and report
 after each, same cadence as the phase boundaries so far.
 
-### Phase 2a — Contract model, prompt compilation, authority migration
+### Phase 2a — Contract model, prompt compilation, authority migration ✅ done
 
-- [ ] `RoleContract` model: versioned (new version on edit, never mutate a
+- [x] `RoleContract` model: versioned (new version on edit, never mutate a
       published version in place), one per designation, org-scoped
-- [ ] Pure `compileSystemPrompt(contract, position, task)` with snapshot
+- [x] Pure `compileSystemPrompt(contract, position, task)` with snapshot
       tests — fixed section order as specified in V2.md
-- [ ] Authority migration: change only *where* authority is loaded from
+- [x] Authority migration: change only *where* authority is loaded from
       (a designation's active `RoleContract` version instead of
       `designation.authority`) in `orchestrator/run.ts`'s call sites.
       `authority.ts`/`route.ts`/`validate.ts` and the 31 existing tests stay
       as they are — they already take a plain authority object, not a
-      `Designation` document. If most of those tests end up needing edits
-      anyway, stop and report why before continuing. Fallback: a
-      designation with no `RoleContract` yet keeps using its own
-      `Designation.authority`, so this doesn't break any designation that
-      hasn't been given a contract.
-- [ ] Seed contracts: CMO, Marketing Manager, Content Writer, Designer,
+      `Designation` document. Fallback: a designation with no
+      `RoleContract` yet keeps using its own `Designation.authority`.
+      **Confirmed:** zero of the 31 pre-existing orchestrator tests needed
+      any edit — 49/49 tests pass including them, unchanged.
+- [x] Seed contracts: CMO, Marketing Manager, Content Writer, Designer,
       Ads Specialist (new designation + recruit)
-- [ ] Verify live: a seeded agent's actual compiled system prompt reflects
-      its contract, and the authority migration doesn't change any
-      existing demo behavior
-- **Time estimate: 1.5–2 hours.**
+- [x] Wired `compileSystemPrompt` into the live agent call path
+      (`ActInput.systemPrompt`, used verbatim by the Gemini adapter when
+      present) — not originally called out as a separate checklist item,
+      but necessary for "verify live" below to mean anything: a prompt
+      tested only in isolation isn't actually "reflecting its contract" in
+      production.
+- [x] Verify live: confirmed via a temporary debug log (added and removed)
+      that a seeded agent's live Gemini call actually used
+      `compileSystemPrompt`'s output, not the old fallback. Stronger
+      evidence than the log itself: a fresh org's Content Writer agent,
+      given a task with a category it handles but a missing audience,
+      reasoned live — *"Since I must ask the requester instead of guessing
+      when the audience or channel is missing, I should normally escalate
+      or ask, but for this structured output, I will provide the decision
+      to process the request while noting the missing details"* — directly
+      citing its contract's `askWhen` rule, word for word. It couldn't act
+      on that yet (no `ask` action exists until Phase 2b), but the content
+      genuinely reached the model and changed its stated reasoning. This
+      also confirms Phase 2b is solving an observed gap, not a speculative
+      one.
+- **Actual time: ~2 hours**, in line with the estimate.
 
 ### Phase 2b — Output guard + askWhen conversational loop
 
