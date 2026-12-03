@@ -19,6 +19,8 @@ export interface TaskRecord {
   createdBy: string;
   hops: number;
   payload?: { category?: string; estimatedBudget?: number; summary?: string; output?: string; awaitingQuestion?: string };
+  parentTask?: string | null;
+  playbookStepId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -40,7 +42,7 @@ interface AppDataValue {
   events: TaskEventRecord[];
   myTasks: TaskRecord[];
   refreshMyTasks: () => Promise<void>;
-  createTask: (title: string, description: string) => Promise<{ ok: boolean; taskId?: string; error?: string }>;
+  createTask: (title: string, description: string) => Promise<{ ok: boolean; taskId?: string; playbookId?: string | null; error?: string }>;
   approve: (taskId: string, reasoning: string) => Promise<void>;
   reject: (taskId: string, reasoning: string) => Promise<void>;
   delegate: (taskId: string, targetDesignationId: string, reasoning: string) => Promise<void>;
@@ -120,7 +122,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         resolve({ ok: false, error: "Not connected" });
         return;
       }
-      socket.emit("task:create", { title, description }, (res: { ok: boolean; taskId?: string; error?: string }) => {
+      socket.emit("task:create", { title, description }, (res: { ok: boolean; taskId?: string; playbookId?: string | null; error?: string }) => {
         resolve(res);
       });
     });

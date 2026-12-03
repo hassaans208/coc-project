@@ -29,6 +29,7 @@ export default function InboxPage() {
             <h2 className="font-medium">{task.title}</h2>
             <span className="text-xs uppercase tracking-wide text-slate-500">{task.status}</span>
           </div>
+          {task.parentTask && <p className="text-xs text-indigo-400">Playbook step: {task.playbookStepId}</p>}
           <p className="text-sm text-slate-400">{task.description}</p>
           {task.payload?.estimatedBudget !== undefined && (
             <p className="text-xs text-slate-500">
@@ -78,19 +79,23 @@ export default function InboxPage() {
               >
                 Reject
               </button>
-              <input
-                className="rounded bg-slate-800 px-2 py-1.5 text-sm w-56"
-                placeholder="Designation ID to delegate to"
-                value={delegateTarget[task._id] ?? ""}
-                onChange={(e) => setDelegateTarget((prev) => ({ ...prev, [task._id]: e.target.value }))}
-              />
-              <button
-                className="rounded bg-indigo-600 px-3 py-1.5 text-sm disabled:opacity-50"
-                disabled={busyId === task._id || !delegateTarget[task._id]}
-                onClick={() => run(task._id, () => delegate(task._id, delegateTarget[task._id], "Delegated"))}
-              >
-                Delegate
-              </button>
+              {!task.parentTask && (
+                <>
+                  <input
+                    className="rounded bg-slate-800 px-2 py-1.5 text-sm w-56"
+                    placeholder="Designation ID to delegate to"
+                    value={delegateTarget[task._id] ?? ""}
+                    onChange={(e) => setDelegateTarget((prev) => ({ ...prev, [task._id]: e.target.value }))}
+                  />
+                  <button
+                    className="rounded bg-indigo-600 px-3 py-1.5 text-sm disabled:opacity-50"
+                    disabled={busyId === task._id || !delegateTarget[task._id]}
+                    onClick={() => run(task._id, () => delegate(task._id, delegateTarget[task._id], "Delegated"))}
+                  >
+                    Delegate
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

@@ -107,7 +107,7 @@ export function createSocketServer(httpServer: HttpServer): { io: Server; emitte
           { orgId: socket.orgId!, title: input.title, description: input.description, createdBy: socket.recruitId! },
           emitter
         );
-        ack?.({ ok: true, taskId: task._id.toString() });
+        ack?.({ ok: true, taskId: task._id.toString(), playbookId: task.playbookId?.toString() ?? null });
       } catch (err) {
         ack?.({ ok: false, error: (err as Error).message });
       }
