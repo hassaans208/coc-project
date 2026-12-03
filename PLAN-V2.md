@@ -79,25 +79,58 @@ These are not hypothetical — grep'd against the actual source:
    company's agents equally — there's no per-org fairness. Not blocking for
    V2, worth a line in case it surprises someone later.
 
-### Open question for you before Phase 1 starts
+### Resolved: authority migration deferred to Phase 2
 
-For risk #5 (authority on Designation vs. RoleContract), I see two ways to
-sequence it and want your call before touching the orchestrator:
+Decided: Phase 1 ships multi-tenancy with authority still on `Designation`
+(unchanged pure functions, just org-scoped queries around them). Phase 2
+does the `RoleContract` migration as its own isolated diff. Constraint for
+that phase: the authority-related pure functions (`isWithinAuthority`,
+`routeToDesignation`, `validateAgentAction`, etc.) keep their existing
+signatures — they already take a plain `authority: { maxBudget, canDecide }`
+object as a parameter, not a `Designation` document, so Phase 2 only needs
+to change *where* that object is loaded from (a `RoleContract`'s active
+version instead of `designation.authority` directly), not the functions'
+contracts or their test fixtures' shape. **If most of the 31 existing
+orchestrator tests end up needing edits because of this change, stop and
+report why before continuing** — that would mean the refactor leaked into
+the pure functions themselves, which it isn't supposed to.
 
-- **(a) Two-step:** Phase 1 ships multi-tenancy with authority still on
-  `Designation` (unchanged pure functions, just org-scoped queries around
-  them). Phase 2 then does the authority migration to `RoleContract` as its
-  own isolated, reviewable diff against the orchestrator, with the existing
-  31 tests rewritten against the new shape in that same phase.
-- **(b) One step:** fold the authority migration into Phase 1 itself, so
-  there's only one moment where `DesignationPlain`'s shape changes.
+### Resolved: no data migration — drop and reseed
 
-I'd default to (a) — it keeps Phase 1 to "add a tenant key everywhere" (big
-but mechanical) and isolates the riskier orchestrator surgery into Phase 2
-where it belongs per your own phase breakdown — but it means Phase 1's
-`Designation` model temporarily carries both an `authority` field (still
-used) and will later lose it. Say which you want; I won't start Phase 1
-until you pick.
+The app isn't in production, so there's no v1 data worth preserving. Phase 1
+drops the migration-script plan entirely:
+
+- No migration script, no dry-run mode.
+- Instead: a reset step that **asks before dropping anything** and reports
+  exactly which collections and how many documents will be removed (same
+  confirm-before-destroy pattern as v1's `seed.ts`, applied here too) —
+  then the DB is empty and multi-tenant from the start.
+- `npm run seed -- --org <orgId>` seeds one company by org id. New
+  companies get the same default seed automatically when a Clerk
+  organization is created in the app (the "create your company" flow calls
+  the same seeding logic, parameterized by the new org's id).
+- **After the reset, you'll need to sign in again with the seeded CMO email**
+  so the new CMO `Recruit` document gets re-linked to your Clerk user —
+  `clerkUserId` lives on the `Recruit` doc, which won't exist until
+  reseeded.
+
+### Resolved: orgId rollout in two commits (warn, then strict)
+
+The plugin from conflict #1 ships in two separate commits, not one:
+
+1. **Warn mode first.** The plugin logs (not throws) every query that's
+   missing an `orgId` filter, including which file/model it came from.
+   Every one of the ~45 call sites found in the grep above gets fixed —
+   driven by watching the warning count, not by re-reading the grep list —
+   until the warning count is zero *and* the test suite passes.
+2. **Strict mode.** Flip the plugin to throw instead of warn, as a second
+   commit. This is the enforcement step; by the time it lands, nothing
+   should be left to break.
+
+This two-step rollout is worth doing even with an empty database — its
+purpose isn't protecting data, it's exhaustively finding every
+unscoped-query call site in the code, and that job is identical whether the
+database is full or empty.
 
 ---
 
@@ -115,20 +148,24 @@ until you pick.
 
 ## Phase 1 — Multi-company (Clerk Organizations)
 
-- [ ] Resolve the open question above before starting
+- [ ] Reset step: ask before dropping anything, report exact
+      collections/counts to be removed, then clear the dev database
 - [ ] Add `orgId: string` (required, indexed) to Department, Designation,
       Recruit, ApiCredential, Task, TaskEvent, Room, Message
 - [ ] Change `Department.name` and `Recruit.email` unique indexes to
       compound `{ name, orgId }` / `{ email, orgId }`
-- [ ] Mongoose plugin: require `orgId` on schema; hook into
-      `find`/`findOne`/`findOneAndUpdate`/`findOneAndDelete`/`deleteMany`/
-      `updateMany`/`countDocuments`/`aggregate` query middleware and throw
-      if no `orgId` is present in the filter (aggregate needs a `$match`
-      check, which is a different mechanism than query-middleware `pre`
-      hooks — flagging so it isn't assumed to be the same hook)
-- [ ] Update **every** call site surfaced in the conflicts list above to
-      pass `orgId` (this is the bulk of the phase's effort, not the plugin
-      itself)
+- [ ] Mongoose plugin, **commit 1 (warn mode)**: require `orgId` on schema;
+      hook into query middleware (`find`/`findOne`/`findOneAndUpdate`/
+      `findOneAndDelete`/`deleteMany`/`updateMany`/`countDocuments`) plus a
+      separate check for `aggregate` pipelines (different mechanism than
+      query middleware — needs its own `$match` inspection), and **log**
+      (file + model + query) every call missing `orgId` instead of throwing
+- [ ] Fix every call site the warn-mode log surfaces (expect ~45, per the
+      grep in the conflicts section) until the warning count is zero and
+      `npm test` passes
+- [ ] Mongoose plugin, **commit 2 (strict mode)**: flip warn to throw
+- [ ] `npm run seed -- --org <orgId>`: seed script takes an org id param
+      instead of running unparameterized
 - [ ] Request middleware: extract `orgId`/`orgRole` from Clerk `getAuth(req)`
       (organization claims land in `auth.orgId`/`auth.orgRole` on the
       `@clerk/express` auth object once Organizations are enabled); 403 with
@@ -141,15 +178,13 @@ until you pick.
 - [ ] Replace `requireAdmin` to check `auth.orgRole === "org:admin"` instead
       of `publicMetadata.role`
 - [ ] Client: `<OrganizationSwitcher />` in the header; "create your
-      company" screen when there's no active org; new-org seed (reuse v1's
-      `seed.ts` logic, parameterized by `orgId`, run on org creation instead
-      of manually)
-- [ ] Migration script: dry-run mode (print counts only) and a real mode
-      that stamps all existing v1 documents with the org id you provide
+      company" screen when there's no active org, which calls the same
+      `--org <orgId>` seed logic for the new org automatically
 - [ ] Tests: two orgs, identical data, every route proven not to leak
-      across them; a query without `orgId` throws
+      across them; a query without `orgId` throws (in strict mode)
 - [ ] Manual: two browser profiles / two orgs, confirm recruits, tasks, and
-      socket events never cross
+      socket events never cross; **re-link the CMO recruit by signing in
+      again with its seeded email** after the reset
 - **Time estimate: 2–3 hours** (the call-site sweep is the long pole, not
   the schema changes).
 
@@ -250,11 +285,11 @@ until you pick.
   equivalents so the eval harness and acceptance tests don't require live
   Gemini or a real Slack workspace to run in CI.
 - **Slack (Phase 5) has an external dependency on you**: the Clerk social
-  connection setup happens in the Clerk dashboard on your end, and I'll
-  need the org id for the Phase 1 migration script from you as well.
+  connection setup happens in the Clerk dashboard on your end.
 
 ---
 
-Waiting for "go" before Phase 1 — and specifically waiting on your answer
-to the authority-sequencing question in the conflicts section above before
-touching any orchestrator code.
+Plan updated per your decisions: authority migration deferred to Phase 2
+with unchanged pure-function signatures, no data migration (drop + reseed
+instead), and a warn-then-strict two-commit rollout for the `orgId`
+plugin. Waiting for "go" before starting Phase 1.
