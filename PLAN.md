@@ -91,10 +91,12 @@ Seed data note: CMO human recruit email = `amazonhm97@gmail.com`.
 - **Verified every admin page live in the browser**, not just build/typecheck: dashboard counts, recruits table, designation dropdown, agent key-source switcher, and a live end-to-end test of the invalid-key rejection path against the real Gemini API ("Key failed provider validation" surfaced correctly).
 - Fixed a real bug caught during that live check: the org chart's `Node` component hardcoded grandchildren to `children={[]}`, so only 2 of the 3 hierarchy levels would ever render. Fixed by threading the `byParent` lookup map through recursion instead.
 
-## Phase 6 — Demo run (5 min)
+## Phase 6 — Demo run (5 min) ✅ done
 
-- [ ] "Run a $5,000 product launch campaign" → Marketing Manager agent escalates to CMO human → CMO approves → delegated to Content Writer agent
-- [ ] Commit: `chore: demo checkpoint`
+- [x] "Run a $5,000 product launch campaign" run live end-to-end against real Gemini, signed in as the seeded CMO
+- [x] Full chain confirmed in the database: `CREATED → ROUTED (Marketing Manager) → ESCALATED (to CMO, live reasoning about the $2,000 budget ceiling) → APPROVED (CMO → Manager) → DECIDED`, final status `DONE`
+- **Result differs from the literal script in one respect, by design (user decision in Phase 4):** the Manager decided to handle the approved campaign itself rather than delegating to the Content Writer, with sound live reasoning ("no direct report specifically suited for overall campaign execution management"). The user explicitly chose to let live LLM judgment stand rather than force a scripted delegate step — this is the system working as intended, not a bug.
+- **Known UX gap found during this run, not fixed (ran out of budget):** the Timeline/Chat live-events feed is in-memory only (socket-fed, no initial REST backfill), so a full page reload loses event history for tasks created before that reload. The data itself is safe in `TaskEvent` — only the live client view resets. A `GET /api/tasks/:id/events`-style backfill on mount would fix this; noted here rather than built, given time remaining.
 
 ---
 
