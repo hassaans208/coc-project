@@ -13,6 +13,7 @@ import { validateAgentAction } from "./validate.js";
 import { getActiveAuthorityByDesignation, getActiveContract } from "./roleContracts.js";
 import { compileSystemPrompt } from "./compileSystemPrompt.js";
 import { validateOutput } from "./outputGuard.js";
+import { createSubtasksForPlaybook, matchPlaybook, resumePlaybookSubtaskFromHuman } from "./playbooks.js";
 
 interface TaskPayload {
   category: string;
@@ -30,7 +31,7 @@ function getPayload(task: HydratedDocument<TaskDoc>): TaskPayload | null {
   return (task.payload as TaskPayload | undefined) ?? null;
 }
 
-async function logEvent(
+export async function logEvent(
   orgId: string,
   taskId: Types.ObjectId,
   action: TaskEventAction,
@@ -50,7 +51,7 @@ async function logEvent(
   await emitter.taskEvent(event);
 }
 
-async function loadAllDesignations(orgId: string): Promise<DesignationPlain[]> {
+export async function loadAllDesignations(orgId: string): Promise<DesignationPlain[]> {
   const [docs, contractAuthorityByDesignation] = await Promise.all([
     Designation.find({ orgId }),
     getActiveAuthorityByDesignation(orgId),
@@ -65,7 +66,7 @@ async function loadAllDesignations(orgId: string): Promise<DesignationPlain[]> {
   });
 }
 
-async function findRecruitForDesignation(
+export async function findRecruitForDesignation(
   orgId: string,
   designationId: string
 ): Promise<HydratedDocument<import("../models/Recruit.js").RecruitDoc> | null> {
@@ -102,6 +103,23 @@ export async function createTask(input: CreateTaskInput, emitter: OrchestratorEm
     departments: departments.map((d) => d.name),
     categories,
   });
+
+  const playbook = await matchPlaybook(orgId, classification.category);
+  if (playbook) {
+    task.payload = {
+      category: classification.category,
+      department: classification.department,
+      estimatedBudget: classification.estimatedBudget,
+      urgency: classification.urgency,
+      summary: classification.summary,
+      approved: false,
+    } satisfies TaskPayload;
+    task.status = "IN_PROGRESS";
+    await task.save();
+    await emitter.taskUpdated(task);
+    await createSubtasksForPlaybook(task, playbook, emitter);
+    return task;
+  }
 
   const matchedDepartment =
     departments.find((d) => d.name.toLowerCase() === classification.department.toLowerCase()) ?? departments[0];
@@ -381,6 +399,10 @@ export async function resumeFromHuman(
   const humanRecruitDoc = await Recruit.findOne({ _id: task.currentAssignee, orgId });
   if (!humanRecruitDoc) throw new Error("Current assignee not found");
   const humanRecruit = toPlainRecruit(humanRecruitDoc);
+
+  if (task.parentTask) {
+    return resumePlaybookSubtaskFromHuman(task, decision, humanRecruit, emitter);
+  }
 
   if (decision.type === "REJECT") {
     task.status = "REJECTED";

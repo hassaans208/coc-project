@@ -19,13 +19,34 @@ function buildMockOutput(input: ActInput): string {
  * Deterministic canned decisions — no network calls. Used when LLM_MODE=mock
  * (tests, seed demo, and the live-stream fallback if the Gemini quota runs out).
  */
+/**
+ * Picks a category by keyword rather than always "campaign" — needed once
+ * "campaign" can also trigger a Playbook (Phase 3): a plain single-task
+ * request like "write a tagline" must still classify as content_draft, not
+ * get swept into the campaign playbook just because that's the hardcoded
+ * default. Falls back to "campaign" (the old behavior) when nothing matches.
+ */
+function pickMockCategory(rawText: string, availableCategories: string[]): string {
+  const text = rawText.toLowerCase();
+  const keywordsByCategory: [string, string[]][] = [
+    ["content_draft", ["tagline", "ad copy", "write"]],
+    ["design_draft", ["design", "creative", "visual"]],
+    ["targeting_plan", ["targeting", "ad spend"]],
+    ["budget_approval", ["approve", "budget"]],
+  ];
+  for (const [category, keywords] of keywordsByCategory) {
+    if (availableCategories.includes(category) && keywords.some((k) => text.includes(k))) return category;
+  }
+  return availableCategories.includes("campaign") ? "campaign" : (availableCategories[0] ?? "campaign");
+}
+
 export const mockProvider: LlmProvider = {
   async classify(input: ClassifyInput): Promise<ClassifyResult> {
     const amountMatch = input.rawText.match(/\$?\s*([0-9][0-9,]*)/);
     const estimatedBudget = amountMatch ? Number(amountMatch[1].replace(/,/g, "")) : 0;
 
     return {
-      category: "campaign",
+      category: pickMockCategory(input.rawText, input.categories),
       department: input.departments[0] ?? "Marketing",
       estimatedBudget,
       urgency: estimatedBudget > 2000 ? "HIGH" : "MEDIUM",

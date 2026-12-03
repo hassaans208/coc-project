@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { Department, Designation, Recruit, RoleContract } from "./models/index.js";
+import { Department, Designation, Playbook, Recruit, RoleContract } from "./models/index.js";
 import {
   adsSpecialistContract,
   cmoContract,
@@ -167,6 +167,77 @@ export async function seedOrgDefaults(orgId: string, cmoEmail: string): Promise<
           version: 1,
           ...contract,
         })),
+        { session, ordered: true }
+      );
+
+      await Playbook.create(
+        [
+          {
+            orgId,
+            name: "Paid social campaign",
+            triggerCategories: ["campaign"],
+            description: 'Matches a request like "run a $300 campaign on LinkedIn" — plans, drafts, prices and reports on a paid social campaign end to end.',
+            steps: [
+              {
+                id: "brief",
+                title: "Brief",
+                ownerDesignation: managerDesignation._id,
+                deliverable: "A structured brief: goal, audience, budget, duration, channel, KPI. Ask the requester if anything is missing.",
+                dependsOn: [],
+                requiresApproval: false,
+              },
+              {
+                id: "ad_copy",
+                title: "Ad copy",
+                ownerDesignation: writerDesignation._id,
+                deliverable: "3 ad variants within the brief's channel limits.",
+                dependsOn: ["brief"],
+                requiresApproval: false,
+              },
+              {
+                id: "creative_brief",
+                title: "Creative brief",
+                ownerDesignation: designerDesignation._id,
+                deliverable: "An image/creative brief for each ad variant.",
+                dependsOn: ["brief"],
+                requiresApproval: false,
+              },
+              {
+                id: "targeting_plan",
+                title: "Targeting and budget plan",
+                ownerDesignation: adsSpecialistDesignation._id,
+                deliverable: "Proposed targeting, daily budget, schedule and expected reach.",
+                dependsOn: ["brief"],
+                requiresApproval: false,
+              },
+              {
+                id: "approval",
+                title: "Approval",
+                ownerDesignation: managerDesignation._id,
+                deliverable: "Approve or reject the assembled campaign package before anything is spent.",
+                dependsOn: ["ad_copy", "creative_brief", "targeting_plan"],
+                requiresApproval: true,
+              },
+              {
+                id: "launch",
+                title: "Launch",
+                ownerDesignation: adsSpecialistDesignation._id,
+                deliverable:
+                  "A launch-ready handoff package (copy, targeting, budget, schedule). Real automated launching is a later phase — produce the package, don't claim to have launched it.",
+                dependsOn: ["approval"],
+                requiresApproval: false,
+              },
+              {
+                id: "report",
+                title: "Report",
+                ownerDesignation: managerDesignation._id,
+                deliverable: "A short summary of the finished campaign package for the requester.",
+                dependsOn: ["launch"],
+                requiresApproval: false,
+              },
+            ],
+          },
+        ],
         { session, ordered: true }
       );
     });
