@@ -110,7 +110,7 @@ export const geminiProvider: LlmProvider = {
         generateObject({
           model: getModel(),
           schema: actSchema,
-          prompt: buildActPrompt(input),
+          prompt: input.systemPrompt ?? buildActPrompt(input),
           abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         })
       )

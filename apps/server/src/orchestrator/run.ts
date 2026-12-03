@@ -10,7 +10,8 @@ import { hasExceededHopLimit } from "./hopLimit.js";
 import { routeToDesignation } from "./route.js";
 import type { DesignationPlain, RecruitPlain } from "./types.js";
 import { validateAgentAction } from "./validate.js";
-import { getActiveAuthorityByDesignation } from "./roleContracts.js";
+import { getActiveAuthorityByDesignation, getActiveContract } from "./roleContracts.js";
+import { compileSystemPrompt } from "./compileSystemPrompt.js";
 
 interface TaskPayload {
   category: string;
@@ -196,6 +197,25 @@ export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter
     const bossDesignation = designation.parentId ? allDesignations.find((d) => d.id === designation.parentId) ?? null : null;
     const directReports = getDirectReports(designation, allDesignations);
 
+    const contract = await getActiveContract(orgId, designation.id);
+    const systemPrompt = contract
+      ? compileSystemPrompt(
+          contract,
+          {
+            designationTitle: designation.title,
+            boss: bossDesignation ? { title: bossDesignation.title } : null,
+            directReports: directReports.map((d) => ({ title: d.title })),
+          },
+          {
+            title: task.title,
+            description: task.description,
+            category: payload.category,
+            estimatedBudget: payload.estimatedBudget,
+            approved: payload.approved,
+          }
+        )
+      : undefined;
+
     const rawAction = await getLlmProvider(recruit.provider).act({
       designationTitle: designation.title,
       basePrompt: designation.basePrompt,
@@ -210,6 +230,7 @@ export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter
         estimatedBudget: payload.estimatedBudget,
         approved: payload.approved,
       },
+      systemPrompt,
     });
 
     const outcome = validateAgentAction(rawAction, designation, allDesignations, {
