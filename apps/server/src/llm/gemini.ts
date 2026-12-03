@@ -13,10 +13,11 @@ const classifySchema = z.object({
 });
 
 const actSchema = z.object({
-  action: z.enum(["decide", "delegate", "escalate"]),
+  action: z.enum(["decide", "delegate", "escalate", "ask"]),
   targetDesignationId: z.string().optional(),
   reasoning: z.string(),
   output: z.string().optional(),
+  question: z.string().optional(),
 });
 
 let limiter: RateLimiter | null = null;
@@ -79,7 +80,7 @@ function buildActPrompt(input: ActInput): string {
     input.task.approved
       ? "This task's budget has already been approved by a superior. Do NOT escalate for budget reasons. If you have a direct report suited to executing this work, delegate it to them; otherwise decide yourself."
       : "",
-    "Respond with one action: \"decide\" (you handle it yourself), \"delegate\" (hand it to a direct report by designationId), or \"escalate\" (send it to your boss by designationId). Include your reasoning.",
+    "Respond with one action: \"decide\" (you handle it yourself), \"delegate\" (hand it to a direct report by designationId), \"escalate\" (send it to your boss by designationId), or \"ask\" (send a clarifying question back to the requester, in the `question` field, instead of guessing). Include your reasoning.",
   ];
   return lines.filter(Boolean).join("\n");
 }
