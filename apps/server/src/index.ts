@@ -1,10 +1,17 @@
 import dotenv from "dotenv";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { clerkMiddleware } from "@clerk/express";
 import express from "express";
 import cors from "cors";
 import { createServer } from "node:http";
 import { connectDb } from "./db.js";
+import { createSocketServer } from "./sockets/index.js";
+import { tasksRouter } from "./routes/tasks.js";
+import { recruitsRouter } from "./routes/recruits.js";
+import { credentialsRouter } from "./routes/credentials.js";
+import { orgRouter } from "./routes/org.js";
+import { dashboardRouter } from "./routes/dashboard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
@@ -19,12 +26,26 @@ async function main() {
   const app = express();
   app.use(cors({ origin: CLIENT_ORIGIN }));
   app.use(express.json());
+  app.use(clerkMiddleware());
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
   });
 
   const httpServer = createServer(app);
+  const { emitter } = createSocketServer(httpServer);
+
+  app.use("/api/tasks", tasksRouter(emitter));
+  app.use("/api/recruits", recruitsRouter());
+  app.use("/api/credentials", credentialsRouter());
+  app.use("/api/org", orgRouter());
+  app.use("/api/dashboard", dashboardRouter());
+
+  app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error("API error:", err.name, err.message);
+    res.status(500).json({ error: "Internal server error" });
+  });
+
   httpServer.listen(PORT, () => {
     console.log(`Server listening on :${PORT}`);
   });
