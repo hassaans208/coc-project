@@ -20,24 +20,25 @@ Seed data note: CMO human recruit email = `amazonhm97@gmail.com`.
 
 ---
 
-## Phase 0 — Plan & env verification (10 min) ✅ in progress
+## Phase 0 — Plan & env verification (10 min) ✅ done
 
 - [x] Read kickoff prompt and `.env` key names (no values)
 - [x] Verify `MONGODB_URI` connects
 - [x] Create `.gitignore` excluding `.env`
-- [ ] Write this PLAN.md
-- [ ] Post `:clipboard: Plan ready for review` to Slack
-- [ ] Wait for "go"
+- [x] Write this PLAN.md
+- [x] Post `:clipboard: Plan ready for review` to Slack
+- [x] Wait for "go"
 
-## Phase 1 — Monorepo, models, seed (20 min)
+## Phase 1 — Monorepo, models, seed (20 min) ✅ done
 
-- [ ] Root `package.json` with npm workspaces (`apps/client`, `apps/server`), `concurrently`, root scripts: `dev`, `seed`, `test`
-- [ ] `apps/server`: TS config, `tsx` dev script, Express skeleton, Mongoose connection module
-- [ ] `apps/client`: Vite + React + TS scaffold, Tailwind, React Router, `envDir: "../../"` in `vite.config.ts`
-- [ ] Mongoose models: `Department`, `Designation`, `Recruit`, `ApiCredential`, `Task`, `TaskEvent`, `Room`, `Message` — per schema in prompt, with indexes on `Recruit.email`, `Recruit.clerkUserId`, `Task.currentAssignee`, `TaskEvent.task`, `Message.room`
-- [ ] `apps/server/src/security/crypto.ts`: AES-256-GCM encrypt/decrypt using `ENCRYPTION_KEY` (store iv, authTag, last4)
-- [ ] Seed script: Marketing dept — CMO (human, `amazonhm97@gmail.com`), Marketing Manager (agent), Content Writer (agent), Designer (agent); asks before dropping existing collections
-- [ ] Commit: `feat(models): domain schema + seed data`
+- [x] Root `package.json` with npm workspaces (`apps/client`, `apps/server`), `concurrently`, root scripts: `dev`, `seed`, `test`
+- [x] `apps/server`: TS config, `tsx` dev script, Express skeleton, Mongoose connection module
+- [x] `apps/client`: Vite + React + TS scaffold, Tailwind, React Router, `envDir: "../../"` in `vite.config.ts`
+- [x] Mongoose models: `Department`, `Designation`, `Recruit`, `ApiCredential`, `Task`, `TaskEvent`, `Room`, `Message` — per schema in prompt, with indexes on `Recruit.email`, `Recruit.clerkUserId`, `Task.currentAssignee`, `TaskEvent.task`, `Message.room`
+- [x] `apps/server/src/security/crypto.ts`: AES-256-GCM encrypt/decrypt using `ENCRYPTION_KEY` (store iv, authTag, last4)
+- [x] Seed script: Marketing dept — CMO (human, `amazonhm97@gmail.com`), Marketing Manager (agent), Content Writer (agent), Designer (agent); asks before dropping existing collections
+- [x] Commit: `feat(models): domain schema + seed data`
+- Note: found a stray vim swap file `..env.swp` for `.env` in the working tree — never read, added `*.swp`/`.*.swp` to `.gitignore` so it can't be committed. Recommend deleting it yourself once done editing `.env`.
 
 ## Phase 2 — Orchestrator + tests (45 min)
 
