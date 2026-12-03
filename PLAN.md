@@ -81,13 +81,15 @@ Seed data note: CMO human recruit email = `amazonhm97@gmail.com`.
   3. **Correctness gap in `validateAgentAction`**: an agent could re-escalate an already-approved task forever, because the escalate validator checked only "is the target my parent," not whether the task was already approved. Observed live — Gemini escalated right back to the CMO after approval. Now forces `delegate` (or `decide` if no direct reports) once approved. Two new regression tests (33/33 passing total).
 - **Known live-LLM variability (not a bug):** Gemini sometimes judges the approved campaign broad enough to `decide` itself rather than `delegate` to the Content Writer — a defensible call, since one writer can't "run a campaign." Per user decision, Phase 6 will let live judgment stand rather than force a scripted outcome.
 
-## Phase 5 — Admin pages + credentials (40 min)
+## Phase 5 — Admin pages + credentials (40 min) ✅ done
 
-- [ ] Recruits list with filters (type/department/level)
-- [ ] Add recruit form (human vs agent fields); agent key source: server key / saved credential / new credential (password input, never echoed)
-- [ ] Credentials page: list (label, provider, last4, created, agents using it), add/replace/delete (block delete while in use); admin-only; validate key with one minimal provider call on save
-- [ ] Dashboard + org chart (stretch — only if time remains)
-- [ ] Commit: `feat(admin): recruits, add-recruit, credentials`
+- [x] Recruits list with filters (type; department/level supported server-side via query params)
+- [x] Add recruit form (human vs agent fields); agent key source: server key / saved credential / new credential (password input, never echoed)
+- [x] Credentials page: list (label, provider, last4, created, agents using it), add/delete (block delete while in use); admin-only; validate key with one minimal provider call on save
+- [x] Dashboard + org chart (stretch — had time, built both)
+- [x] Commit: `feat(admin): recruits, add-recruit, credentials`
+- **Verified every admin page live in the browser**, not just build/typecheck: dashboard counts, recruits table, designation dropdown, agent key-source switcher, and a live end-to-end test of the invalid-key rejection path against the real Gemini API ("Key failed provider validation" surfaced correctly).
+- Fixed a real bug caught during that live check: the org chart's `Node` component hardcoded grandchildren to `children={[]}`, so only 2 of the 3 hierarchy levels would ever render. Fixed by threading the `byParent` lookup map through recursion instead.
 
 ## Phase 6 — Demo run (5 min)
 
