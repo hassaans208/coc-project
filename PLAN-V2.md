@@ -18,11 +18,9 @@ These are not hypothetical — grep'd against the actual source:
    `.aggregate(`, `.countDocuments(` turns up ~45 call sites across
    `orchestrator/run.ts`, every file in `routes/`, `auth/middleware.ts`,
    `sockets/index.ts`, and `seed.ts` — none of them filter by any tenant key
-   today, because there isn't one. The "Mongoose plugin that refuses queries
-   without `orgId`" in Phase 1 will break literally every one of these call
-   sites simultaneously the moment it's added. This has to be a single
-   coordinated pass, not incremental — there's no way to add the plugin and
-   fix call sites gradually while keeping the app runnable.
+   today, because there isn't one. Resolved below via a warn-then-strict
+   plugin rollout, so this is a large but incremental fix, not a big-bang
+   one.
 
 2. **Socket.IO broadcasts globally, which is a real cross-tenant leak.**
    `sockets/index.ts` does `io.emit("task:updated", ...)` and
@@ -39,7 +37,16 @@ These are not hypothetical — grep'd against the actual source:
    companies). Both need to become compound unique indexes on
    `{ name/email, orgId }` instead.
 
-4. **Admin check is not org-aware.** `auth/middleware.ts`'s `requireAdmin`
+4. **Clerk user → recruit linking is by email only, with no org scope.**
+   `auth/middleware.ts`'s `linkRecruit` and `sockets/index.ts`'s
+   `resolveRecruitId` both do `Recruit.findOne({ email })` — once `email` is
+   only unique per-org (conflict #3), the same person's email could match a
+   `Recruit` in the wrong org, or in no org at all if they're not a member
+   of the active one. **Resolved:** both lookups must filter by
+   `{ email, orgId: activeOrgId }`, using the org id from `getAuth(req)` /
+   the socket handshake, not just email.
+
+5. **Admin check is not org-aware.** `auth/middleware.ts`'s `requireAdmin`
    checks `clerkClient.users.getUser(userId).publicMetadata.role === "admin"`
    — a single global flag on the Clerk user, unrelated to any organization.
    V2 wants the Clerk *organization* role `org:admin` instead, which comes
@@ -50,30 +57,23 @@ These are not hypothetical — grep'd against the actual source:
    demo currently has `publicMetadata.role = "admin"` — that stops
    mattering once this ships.**
 
-5. **Authority lives on `Designation`, and `RoleContract` wants to own it
+6. **Authority lives on `Designation`, and `RoleContract` wants to own it
    instead.** `orchestrator/authority.ts` (`isWithinAuthority`,
    `getDirectReports`, `getTopOfChain`), `orchestrator/route.ts`
    (`routeToDesignation`), and `orchestrator/validate.ts`
    (`validateAgentAction`) all read `designation.authority.{maxBudget,
-   canDecide}` directly — this is the core, tested (31 of the 33 passing
-   tests touch this path) hybrid-orchestrator logic from v1 Phase 2. V2.md's
-   `RoleContract.authority` moving authority off `Designation` means every
-   one of those pure functions, their call sites in `orchestrator/run.ts`,
-   and their existing test fixtures need to be rewritten to resolve a
-   designation's *active contract version* first, then read authority from
-   that. This is the highest-effort, highest-regression-risk item in the
-   whole V2 plan — it's touching code whose entire value proposition in v1
-   was "protect its quality." **Open question below.**
+   canDecide}` directly. **Resolved below:** these pure functions already
+   take a plain authority object, not a `Designation` document, so only
+   their call sites in `orchestrator/run.ts` need to change — the functions
+   and their 31 existing tests stay as-is.
 
-6. **`Recruit.model` is already a bit vestigial** (noted in v1): the Gemini
+7. **`Recruit.model` is already a bit vestigial** (noted in v1): the Gemini
    adapter always reads the model name from `process.env.GEMINI_MODEL`
-   process-wide, never from the acting recruit's own `model` field. V2
-   doesn't change this, but Phase 2's per-role contracts are a natural place
-   to decide whether that should finally become real (e.g., letting
-   different roles use different models) or stay as a display-only field.
-   Flagging so it isn't assumed to already work.
+   process-wide, never from the acting recruit's own `model` field.
+   **Resolved: stays display-only for now; Phase 2 decides** whether it
+   should become real (e.g. letting different roles use different models).
 
-7. **The Gemini rate limiter is a single process-wide singleton**
+8. **The Gemini rate limiter is a single process-wide singleton**
    (`llm/gemini.ts`'s module-level `limiter`). Multi-company doesn't break
    this, but it does mean one company's heavy usage throttles every other
    company's agents equally — there's no per-org fairness. Not blocking for
@@ -105,10 +105,15 @@ drops the migration-script plan entirely:
   exactly which collections and how many documents will be removed (same
   confirm-before-destroy pattern as v1's `seed.ts`, applied here too) —
   then the DB is empty and multi-tenant from the start.
-- `npm run seed -- --org <orgId>` seeds one company by org id. New
-  companies get the same default seed automatically when a Clerk
-  organization is created in the app (the "create your company" flow calls
-  the same seeding logic, parameterized by the new org's id).
+- `npm run seed -- --org <orgId>` seeds one company by org id, for manual/
+  dev use.
+- **New orgs are seeded by the server, not the client.** On the first
+  authenticated request carrying an `orgId` that has no `Department` yet,
+  request middleware runs the default seed for that org before continuing.
+  Must be idempotent under concurrent requests for the same new org (two
+  tabs opening at once, etc.) — implemented via a unique index on
+  `Department`'s `{ name, orgId }` compound key plus `upsert`/
+  insert-and-ignore-duplicate-error semantics, not a check-then-insert race.
 - **After the reset, you'll need to sign in again with the seeded CMO email**
   so the new CMO `Recruit` document gets re-linked to your Clerk user —
   `clerkUserId` lives on the `Recruit` doc, which won't exist until
@@ -165,11 +170,18 @@ database is full or empty.
       `npm test` passes
 - [ ] Mongoose plugin, **commit 2 (strict mode)**: flip warn to throw
 - [ ] `npm run seed -- --org <orgId>`: seed script takes an org id param
-      instead of running unparameterized
+      instead of running unparameterized (manual/dev use)
 - [ ] Request middleware: extract `orgId`/`orgRole` from Clerk `getAuth(req)`
       (organization claims land in `auth.orgId`/`auth.orgRole` on the
       `@clerk/express` auth object once Organizations are enabled); 403 with
       a clear message if no active org
+- [ ] Server-side lazy auto-seed: same middleware checks whether
+      `Department` has any doc for this `orgId`; if not, runs the default
+      seed for it before continuing. Idempotent under concurrent requests
+      via a unique `{ name, orgId }` index + upsert, not check-then-insert
+- [ ] Update `linkRecruit` (`auth/middleware.ts`) and `resolveRecruitId`
+      (`sockets/index.ts`) to match `{ email, orgId: activeOrgId }`, not
+      email alone
 - [ ] Socket.IO: same org check on handshake; rooms become
       `org:<orgId>:recruit:<id>`; fix the two global `io.emit` calls in
       `sockets/index.ts` to `io.to(`org:<orgId>`)...` (needs the task's
@@ -178,13 +190,21 @@ database is full or empty.
 - [ ] Replace `requireAdmin` to check `auth.orgRole === "org:admin"` instead
       of `publicMetadata.role`
 - [ ] Client: `<OrganizationSwitcher />` in the header; "create your
-      company" screen when there's no active org, which calls the same
-      `--org <orgId>` seed logic for the new org automatically
+      company" prompt when there's no active org (creating the Clerk org
+      is enough — the server lazy-seeds it on the next request, no client
+      call needed)
+- [ ] Client: when the active org changes (switching in
+      `<OrganizationSwitcher />`), disconnect the existing socket and
+      reconnect with a fresh token so the client only joins the new org's
+      rooms — never stays subscribed to the previous org's `recruit:<id>`
+      room
 - [ ] Tests: two orgs, identical data, every route proven not to leak
       across them; a query without `orgId` throws (in strict mode)
 - [ ] Manual: two browser profiles / two orgs, confirm recruits, tasks, and
       socket events never cross; **re-link the CMO recruit by signing in
-      again with its seeded email** after the reset
+      again with its seeded email** after the reset; **switch orgs in one
+      browser profile and confirm the socket reconnects and stops receiving
+      the previous org's events**
 - **Time estimate: 2–3 hours** (the call-site sweep is the long pole, not
   the schema changes).
 
@@ -194,10 +214,13 @@ database is full or empty.
       published version in place), one per designation, org-scoped
 - [ ] Pure `compileSystemPrompt(contract, position, task)` with snapshot
       tests — fixed section order as specified in V2.md
-- [ ] Resolve the authority-migration open question from above here if (a)
-      was chosen: rewrite `authority.ts`/`route.ts`/`validate.ts` to resolve
-      a designation's active `RoleContract` and read `authority` from it;
-      port the 31 existing tests to the new fixture shape
+- [ ] Authority migration: change only *where* authority is loaded from
+      (a designation's active `RoleContract` version instead of
+      `designation.authority`) in `orchestrator/run.ts`'s call sites.
+      `authority.ts`/`route.ts`/`validate.ts` and the 31 existing tests stay
+      as they are — they already take a plain authority object, not a
+      `Designation` document. If most of those tests end up needing edits
+      anyway, stop and report why before continuing.
 - [ ] Output guard: zod-from-JSON-Schema validation of deliverables, one
       retry with the validation error then escalate; `allowedTools`
       enforcement (needs Phase 4's tool registry to exist as a stub, even if
@@ -270,16 +293,12 @@ database is full or empty.
 
 ## Overall risks
 
-- **Phase 1 is a big-bang change by necessity** (see conflict #1) — there's
-  no incremental path to "every query requires orgId" without a moment
-  where the app is non-functional mid-phase. Budget for that; don't expect
-  to ship it in small reviewable commits the way v1's phases were.
-- **Phase 2's authority migration touches v1's most carefully-tested code.**
-  Treat the 31 existing orchestrator tests as a spec to satisfy with new
-  fixtures, not as tests to delete and rewrite from scratch — the behaviors
-  they encode (budget overrides, direct-report-only delegation, hop limits,
-  the re-escalation-after-approval fix from the live Gemini testing) all
-  still need to hold once authority moves to `RoleContract`.
+- **Phase 2's authority migration touches v1's most carefully-tested code,
+  which is why it's scoped to call-sites only.** The 31 existing
+  orchestrator tests (budget overrides, direct-report-only delegation, hop
+  limits, the re-escalation-after-approval fix from live Gemini testing)
+  should need zero edits — if the migration can't be done that way, that's
+  a signal to stop and reassess, not to start rewriting fixtures.
 - **Mock mode must keep working at every phase** — Phase 2's output guard,
   Phase 3's playbook steps, and Phase 4's tool calls all need mock
   equivalents so the eval harness and acceptance tests don't require live
