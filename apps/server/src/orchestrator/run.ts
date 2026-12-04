@@ -3,7 +3,7 @@ import { getLlmProvider } from "../llm/index.js";
 import { Department, Designation, Recruit, Task, TaskEvent } from "../models/index.js";
 import type { TaskDoc } from "../models/Task.js";
 import type { TaskEventAction } from "../models/TaskEvent.js";
-import { getDirectReports, getTopOfChain, isWithinAuthority } from "./authority.js";
+import { getDirectReports, getTopOfChain } from "./authority.js";
 import { toPlainDesignation, toPlainRecruit } from "./converters.js";
 import { noopEmitter, type OrchestratorEmitter } from "./emitter.js";
 import { hasExceededHopLimit } from "./hopLimit.js";
@@ -287,7 +287,6 @@ export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter
   const orgId = task.orgId;
   const allDesignations = await loadAllDesignations(orgId);
 
-  // eslint-disable-next-line no-constant-condition
   while (true) {
     const payload = getPayload(task);
     if (!payload || !task.currentAssignee) return;

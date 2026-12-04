@@ -72,7 +72,6 @@ export class RateLimiter {
     if (!this.redis) {
       return this.waitForSlotLocal();
     }
-    // eslint-disable-next-line no-constant-condition
     while (true) {
       const now = Date.now();
       const acquired = (await this.redis.eval(RESERVE_SLOT_SCRIPT, 1, this.key, now, WINDOW_MS, this.rpm, randomUUID())) as number;
