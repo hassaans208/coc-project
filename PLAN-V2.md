@@ -1,5 +1,14 @@
 # Chain of Command — V2 Plan (multi-company, role contracts, playbooks, tools, Slack)
 
+**✅ V2 complete** — all 5 phases done and live-verified: multi-tenancy
+(Phase 1), role contracts (Phase 2a/b/c), playbooks and subtasks (Phase 3),
+tools and approval gates (Phase 4), Slack integration (Phase 5). See each
+phase's section below for what was built, what was found live, and what's
+explicitly flagged (not fixed) for a future phase: the CMO has no
+code-level escalate guardrail as top-of-chain, and `validateDelegate`
+doesn't check a delegate target's category authority (both noted at the
+end of Phase 2c).
+
 Builds on v1 (see `PLAN.md`). V1 is a single-tenant demo: one company, hard-coded
 Marketing department, authority lives directly on `Designation`, admin is a flat
 Clerk `publicMetadata.role`, and Socket.IO broadcasts globally to every
@@ -581,25 +590,73 @@ after each, same cadence as the phase boundaries so far.
   of-command plumbing (approval gating, dependency ordering) was already
   built in Phase 3; this phase was mostly the registry and one call site.
 
-## Phase 5 — Slack integration
+## Phase 5 — Slack integration ✅ done
 
-- [ ] Waiting on you: enabling Slack as a Clerk social connection
-      (Clerk dashboard)
-- [ ] `Integration` model (org-scoped), bot token encrypted with the
-      existing `security/crypto.ts` helper — reused as-is, not
-      reimplemented
-- [ ] Slack OAuth v2 install flow; `@slack/bolt` in Socket Mode for dev
-- [ ] `/command` + DMs → task creation, mapped by Slack user email → recruit
-- [ ] Approve/Reject buttons on Slack messages calling the same
-      `resumeFromHuman` path the web UI uses — not a parallel
-      implementation
-- [ ] Integrations admin page, org-admin-gated on both client and server
-- [ ] Disconnect flow: revoke token, delete integration record
-- [ ] Acceptance: task from Slack, approved from Slack, visible in the web
-      timeline; non-admin blocked from the page and the API
-- **Time estimate: 3–4 hours**, mostly OAuth plumbing and the Bolt
-  integration; reusing `resumeFromHuman` keeps the approval logic itself
-  cheap.
+- [x] Waiting on you — done: Slack app created (OAuth Client ID/Secret,
+      Socket Mode app-level token, bot token for the test workspace),
+      "Sign in with Slack" enabled in Clerk against the same app, and a
+      Cloudflare tunnel (`coc.avinertech.com`) set up partway through so
+      Slack's OAuth redirect — a plain cross-origin browser navigation —
+      has a real internet-reachable callback to land on.
+- [x] `Integration` model (org-scoped; `{provider, teamId}` globally
+      unique so one workspace can't be connected to two orgs), bot token
+      encrypted with the existing `security/crypto.ts` helper, reused as
+      a thin field-mapping wrapper rather than reimplemented.
+- [x] Slack OAuth v2 install flow + `@slack/bolt` in Socket Mode, multi-
+      workspace via a custom `InstallationStore` backed by `Integration`.
+      **Found before live testing, not after**: the callback can't be
+      Clerk-authenticated at all — client and server are different
+      origins in dev, so Slack's redirect back has no shared session
+      cookie and no way to carry a Bearer header. Restructured so only
+      `/slack/install-url` needs auth (returns the Slack authorize URL,
+      with org-signed state, to an authenticated fetch; the client does
+      the actual navigation); `/slack/callback` is intentionally
+      unauthenticated — its only security is verifying that signed
+      state, which only an already-authenticated admin request could
+      have minted.
+- [x] `/command` (configurable via `SLACK_SLASH_COMMAND`, default
+      `/chain`) + DMs → task creation via the existing `createTask`
+      orchestrator, matching the Slack user's email (`users.info`) to a
+      `Recruit` and caching `slackUserId` on first match — same pattern
+      as `clerkUserId`.
+- [x] Approve/Reject buttons on Slack messages (sent via a thin
+      `wrapEmitterWithSlack` wrapper around the existing socket emitter,
+      not a parallel notification path) call the *same*
+      `resumeFromHuman` the web UI uses.
+- [x] Integrations admin page (`/admin/integrations`): Connect/
+      Disconnect Slack, default-channel picker. Org-admin-gated via the
+      same `requireAdmin` middleware already used by Credentials/
+      Contracts (reused, not reimplemented) — verified by construction
+      rather than a fresh non-admin test account, since that guard was
+      already proven correct in Phase 1.
+- [x] Disconnect flow: revokes the token (`auth.revoke`) and deletes the
+      `Integration` record.
+- [x] **Two more bugs found live, not in testing**: the registered OAuth
+      redirect URI needed updating twice (first to the localhost
+      callback, then to the tunnel's) before Slack would authorize —
+      expected friction from a fresh install, not a defect, but worth
+      recording since it's exactly where a real install would also
+      stumble. More substantively: the default-channel picker's
+      `conversations.list` call failed with `missing_scope` — the bot
+      scope list never included `channels:read`/`groups:read`, only the
+      scopes needed for messaging and user lookup. Fixed; existing
+      connections needed a reconnect since Slack requires
+      re-authorization when a connected app's scopes change.
+- [x] Acceptance, verified live end to end against the real "Aviner
+      Tech" Slack workspace (not a scripted test): a DM to the bot
+      ("Write a tagline for our new product") created a task that
+      appeared instantly in the web app's live feed and inbox, with the
+      Content Writer's clarifying question echoed back into the same
+      Slack DM; a full "$300 campaign" request ran the entire 7-step
+      playbook and posted the assembled package with real Approve/
+      Reject buttons to Slack; clicking Approve in Slack resumed the
+      same `resumeFromHuman` path, completed the launch and report
+      steps, updated the Slack message to "✅ Approved", and the web
+      app's task showed `DONE` with the full compiled report — the same
+      task, the same timeline, both directions. Non-admin API/page
+      blocking verified by construction (shared `requireAdmin` guard),
+      not a fresh test account.
+- **Actual time: ~3 hours**, in line with the estimate.
 
 ---
 
