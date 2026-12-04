@@ -1,5 +1,7 @@
 import { Queue, Worker, type ConnectionOptions, type Job } from "bullmq";
+import { context, propagation, trace, SpanStatusCode } from "@opentelemetry/api";
 import { createRedisConnection } from "../redis.js";
+import { tracer } from "../tracing.js";
 
 /**
  * The abstraction that lets "enqueue the next hop" mean two different
@@ -65,6 +67,15 @@ type JobName = "classify" | "act" | "playbookAdvance" | "playbookStepResume";
 interface JobData {
   orgId: string;
   taskId: string;
+  /** W3C trace context, injected at enqueue time — lets the worker's job span nest under whatever span was active when this was enqueued (createTask's root span, or the previous hop's own job span), even across the process boundary. */
+  traceparent?: string;
+  tracestate?: string;
+}
+
+/** Captures the currently-active span's context into a plain object BullMQ can store as job data. */
+function injectTraceContext(data: JobData): JobData {
+  propagation.inject(context.active(), data);
+  return data;
 }
 
 const DEFAULT_JOB_OPTIONS = {
@@ -92,23 +103,37 @@ export class BullMqJobQueue implements JobQueue {
   }
 
   async enqueueClassify(orgId: string, taskId: string): Promise<void> {
-    await this.queue.add("classify", { orgId, taskId }, DEFAULT_JOB_OPTIONS);
+    await this.queue.add("classify", injectTraceContext({ orgId, taskId }), DEFAULT_JOB_OPTIONS);
   }
 
   async enqueueActHop(orgId: string, taskId: string): Promise<void> {
-    await this.queue.add("act", { orgId, taskId }, DEFAULT_JOB_OPTIONS);
+    await this.queue.add("act", injectTraceContext({ orgId, taskId }), DEFAULT_JOB_OPTIONS);
   }
 
   async enqueuePlaybookAdvance(orgId: string, taskId: string): Promise<void> {
-    await this.queue.add("playbookAdvance", { orgId, taskId }, DEFAULT_JOB_OPTIONS);
+    await this.queue.add("playbookAdvance", injectTraceContext({ orgId, taskId }), DEFAULT_JOB_OPTIONS);
   }
 
   async enqueuePlaybookStepResume(orgId: string, subtaskId: string): Promise<void> {
-    await this.queue.add("playbookStepResume", { orgId, taskId: subtaskId }, DEFAULT_JOB_OPTIONS);
+    await this.queue.add("playbookStepResume", injectTraceContext({ orgId, taskId: subtaskId }), DEFAULT_JOB_OPTIONS);
   }
 
   async close(): Promise<void> {
     await this.queue.close();
+  }
+}
+
+async function runHandlerForJob(handlers: HopHandlers, job: Job<JobData, void, JobName>): Promise<void> {
+  const { orgId, taskId } = job.data;
+  switch (job.name) {
+    case "classify":
+      return handlers.runClassifyHop(orgId, taskId);
+    case "act":
+      return handlers.runActHop(orgId, taskId);
+    case "playbookAdvance":
+      return handlers.runPlaybookAdvance(orgId, taskId);
+    case "playbookStepResume":
+      return handlers.runPlaybookStepResume(orgId, taskId);
   }
 }
 
@@ -123,16 +148,20 @@ export function createOrchestratorWorker(handlers: HopHandlers, connection: Conn
   return new Worker<JobData, void, JobName>(
     ORCHESTRATOR_QUEUE_NAME,
     async (job: Job<JobData, void, JobName>) => {
-      const { orgId, taskId } = job.data;
-      switch (job.name) {
-        case "classify":
-          return handlers.runClassifyHop(orgId, taskId);
-        case "act":
-          return handlers.runActHop(orgId, taskId);
-        case "playbookAdvance":
-          return handlers.runPlaybookAdvance(orgId, taskId);
-        case "playbookStepResume":
-          return handlers.runPlaybookStepResume(orgId, taskId);
+      // Extracted parent context (the span active wherever this job was
+      // enqueued — createTask's root span, or the previous hop's own job
+      // span) lets this job's span nest under it even across the process
+      // boundary, instead of starting a disconnected new trace.
+      const parentContext = propagation.extract(context.active(), job.data);
+      const span = tracer.startSpan(`job.${job.name}`, { attributes: { "job.id": job.id ?? "", orgId: job.data.orgId, taskId: job.data.taskId } }, parentContext);
+      try {
+        await context.with(trace.setSpan(parentContext, span), () => runHandlerForJob(handlers, job));
+      } catch (err) {
+        span.recordException(err as Error);
+        span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
+        throw err;
+      } finally {
+        span.end();
       }
     },
     { connection, concurrency: 5 }

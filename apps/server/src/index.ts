@@ -1,6 +1,4 @@
-import dotenv from "dotenv";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import "./bootstrapApi.js";
 import { clerkMiddleware } from "@clerk/express";
 import express from "express";
 import cors from "cors";
@@ -21,9 +19,6 @@ import { integrationsRouter } from "./routes/integrations.js";
 import { jobsRouter } from "./routes/jobs.js";
 import { startSlackBot, wrapEmitterWithSlack } from "./slack/bot.js";
 import { logger } from "./logger.js";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 4000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN ?? "http://localhost:5173";

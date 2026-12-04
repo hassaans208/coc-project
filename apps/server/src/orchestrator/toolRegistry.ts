@@ -1,6 +1,7 @@
 import { isToolAllowed } from "./tools.js";
 import type { RoleContractPlain } from "./roleContractTypes.js";
 import { ToolCallResult } from "../models/index.js";
+import { withSpan } from "../tracing.js";
 
 export type ToolSideEffect = "none" | "draft" | "publish" | "spend";
 
@@ -88,41 +89,43 @@ export interface CallToolResult extends ToolResult {
 export async function callTool(
   toolId: string,
   input: Record<string, unknown>,
-  context: ToolCallContext,
+  toolContext: ToolCallContext,
   contract: RoleContractPlain
 ): Promise<CallToolResult> {
-  if (!isToolAllowed(contract, toolId)) {
-    return { ok: false, blocked: true, summary: `Tool "${toolId}" is not in this role's allowedTools` };
-  }
+  return withSpan(`tool.${toolId}`, async () => {
+    if (!isToolAllowed(contract, toolId)) {
+      return { ok: false, blocked: true, summary: `Tool "${toolId}" is not in this role's allowedTools` };
+    }
 
-  const tool = getTool(toolId);
-  if (!tool) {
-    return { ok: false, blocked: true, summary: `Unknown tool "${toolId}"` };
-  }
+    const tool = getTool(toolId);
+    if (!tool) {
+      return { ok: false, blocked: true, summary: `Unknown tool "${toolId}"` };
+    }
 
-  if ((tool.sideEffect === "publish" || tool.sideEffect === "spend") && !context.approved) {
-    return { ok: false, blocked: true, summary: `Tool "${toolId}" requires human approval first (side effect: ${tool.sideEffect})` };
-  }
+    if ((tool.sideEffect === "publish" || tool.sideEffect === "spend") && !toolContext.approved) {
+      return { ok: false, blocked: true, summary: `Tool "${toolId}" requires human approval first (side effect: ${tool.sideEffect})` };
+    }
 
-  // Only a real-world side effect needs this — "none"/"draft" tools have
-  // nothing to double up on. Keyed by {orgId, task, toolId}: a job retried
-  // after a crash (the handler actually ran, but the job never got acked)
-  // must read this instead of calling linkedin_ads.launch (or a real
-  // Slack post) a second time.
-  if (tool.sideEffect === "publish" || tool.sideEffect === "spend") {
-    const existing = await ToolCallResult.findOne({ orgId: context.orgId, task: context.taskId, toolId });
-    if (existing) return existing.result as CallToolResult;
+    // Only a real-world side effect needs this — "none"/"draft" tools have
+    // nothing to double up on. Keyed by {orgId, task, toolId}: a job retried
+    // after a crash (the handler actually ran, but the job never got acked)
+    // must read this instead of calling linkedin_ads.launch (or a real
+    // Slack post) a second time.
+    if (tool.sideEffect === "publish" || tool.sideEffect === "spend") {
+      const existing = await ToolCallResult.findOne({ orgId: toolContext.orgId, task: toolContext.taskId, toolId });
+      if (existing) return existing.result as CallToolResult;
 
-    const result = await tool.handler(input, context);
-    const callResult: CallToolResult = { ...result, blocked: false };
-    await ToolCallResult.findOneAndUpdate(
-      { orgId: context.orgId, task: context.taskId, toolId },
-      { $setOnInsert: { result: callResult } },
-      { upsert: true }
-    );
-    return callResult;
-  }
+      const result = await tool.handler(input, toolContext);
+      const callResult: CallToolResult = { ...result, blocked: false };
+      await ToolCallResult.findOneAndUpdate(
+        { orgId: toolContext.orgId, task: toolContext.taskId, toolId },
+        { $setOnInsert: { result: callResult } },
+        { upsert: true }
+      );
+      return callResult;
+    }
 
-  const result = await tool.handler(input, context);
-  return { ...result, blocked: false };
+    const result = await tool.handler(input, toolContext);
+    return { ...result, blocked: false };
+  });
 }

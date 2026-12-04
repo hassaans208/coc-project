@@ -18,6 +18,7 @@ import { getQueue } from "./queue.js";
 import { getDefaultEmitter } from "./emitter.js";
 import { setStatus } from "./taskTransitions.js";
 import { TaskConflictError } from "./errors.js";
+import { withSpan } from "../tracing.js";
 
 interface TaskPayload {
   category: string;
@@ -90,26 +91,38 @@ interface CreateTaskInput {
 }
 
 export async function createTask(input: CreateTaskInput, emitter: OrchestratorEmitter = noopEmitter): Promise<HydratedDocument<TaskDoc>> {
-  const { orgId } = input;
-  const task = await Task.create({
-    orgId,
-    title: input.title,
-    description: input.description,
-    status: "PENDING",
-    currentAssignee: null,
-    createdBy: input.createdBy,
-    hops: 0,
+  // The root of this task's whole trace — every later hop's job span
+  // (classify, act, playbookAdvance, playbookStepResume, however many
+  // there end up being, however many processes they run in) nests under
+  // this one, via the trace context captured into each job's data at
+  // enqueue time. Ends once this function's own work is done, same as any
+  // other span — ending it doesn't break later spans from still linking to
+  // it as their ancestor, that link is just an id, not a live reference.
+  return withSpan("task.create", async (span) => {
+    const { orgId } = input;
+    const task = await Task.create({
+      orgId,
+      title: input.title,
+      description: input.description,
+      status: "PENDING",
+      currentAssignee: null,
+      createdBy: input.createdBy,
+      hops: 0,
+    });
+    span.setAttribute("orgId", orgId);
+    span.setAttribute("taskId", task._id.toString());
+    await emitter.taskUpdated(task);
+    await logEvent(orgId, task, "CREATED", null, null, "Task created", emitter);
+    await getQueue().enqueueClassify(orgId, task._id.toString());
+    // Re-fetch rather than returning the pre-classify `task` object: with
+    // the inline adapter (tests, dev without Redis) everything above has
+    // already run to completion by the time enqueueClassify resolves, so
+    // this reflects final state. With the real queue it resolves almost
+    // immediately — the caller gets back "created, routing" state and
+    // listens for task:updated for anything past that, same as it
+    // already does for agent hops.
+    return (await Task.findOne({ _id: task._id, orgId })) ?? task;
   });
-  await emitter.taskUpdated(task);
-  await logEvent(orgId, task, "CREATED", null, null, "Task created", emitter);
-  await getQueue().enqueueClassify(orgId, task._id.toString());
-  // Re-fetch rather than returning the pre-classify `task` object: with the
-  // inline adapter (tests, dev without Redis) everything above has already
-  // run to completion by the time enqueueClassify resolves, so this reflects
-  // final state. With the real queue it resolves almost immediately — the
-  // caller gets back "created, routing" state and listens for task:updated
-  // for anything past that, same as it already does for agent hops.
-  return (await Task.findOne({ _id: task._id, orgId })) ?? task;
 }
 
 /**

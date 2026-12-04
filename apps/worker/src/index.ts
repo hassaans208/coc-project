@@ -1,6 +1,4 @@
-import dotenv from "dotenv";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import "@chain-of-command/server/bootstrapWorker";
 import { Queue, Worker } from "bullmq";
 import { Emitter as RedisEmitter } from "@socket.io/redis-emitter";
 import { connectDb } from "@chain-of-command/server/db";
@@ -15,9 +13,6 @@ import { logger } from "@chain-of-command/server/logger";
 
 const STUCK_TASK_SWEEP_QUEUE = "stuck-task-sweep";
 const STUCK_TASK_SWEEP_INTERVAL_MS = 5 * 60_000;
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
 
 async function main() {
   // Unconditional, regardless of NODE_ENV — unlike the API (which can fall

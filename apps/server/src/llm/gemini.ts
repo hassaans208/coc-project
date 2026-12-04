@@ -4,6 +4,7 @@ import { z } from "zod";
 import { RateLimiter } from "./rateLimiter.js";
 import type { ActInput, AgentAction, ClassifyInput, ClassifyResult, LlmProvider } from "./types.js";
 import { logger } from "../logger.js";
+import { withSpan } from "../tracing.js";
 
 const classifySchema = z.object({
   category: z.string(),
@@ -90,34 +91,38 @@ const REQUEST_TIMEOUT_MS = 20_000;
 
 export const geminiProvider: LlmProvider = {
   async classify(input: ClassifyInput): Promise<ClassifyResult> {
-    const start = Date.now();
-    const { object } = await getLimiter().schedule(() =>
-      withRetry429(() =>
-        generateObject({
-          model: getModel(),
-          schema: classifySchema,
-          prompt: buildClassifyPrompt(input),
-          abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        })
-      )
-    );
-    logger.info({ durationMs: Date.now() - start, queueLength: getLimiter().queueLength }, "[llm] classify");
-    return object;
+    return withSpan("llm.classify", async () => {
+      const start = Date.now();
+      const { object } = await getLimiter().schedule(() =>
+        withRetry429(() =>
+          generateObject({
+            model: getModel(),
+            schema: classifySchema,
+            prompt: buildClassifyPrompt(input),
+            abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          })
+        )
+      );
+      logger.info({ durationMs: Date.now() - start, queueLength: getLimiter().queueLength }, "[llm] classify");
+      return object;
+    });
   },
 
   async act(input: ActInput): Promise<AgentAction> {
-    const start = Date.now();
-    const { object } = await getLimiter().schedule(() =>
-      withRetry429(() =>
-        generateObject({
-          model: getModel(),
-          schema: actSchema,
-          prompt: input.systemPrompt ?? buildActPrompt(input),
-          abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        })
-      )
-    );
-    logger.info({ durationMs: Date.now() - start, queueLength: getLimiter().queueLength }, "[llm] act");
-    return object;
+    return withSpan("llm.act", async () => {
+      const start = Date.now();
+      const { object } = await getLimiter().schedule(() =>
+        withRetry429(() =>
+          generateObject({
+            model: getModel(),
+            schema: actSchema,
+            prompt: input.systemPrompt ?? buildActPrompt(input),
+            abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          })
+        )
+      );
+      logger.info({ durationMs: Date.now() - start, queueLength: getLimiter().queueLength }, "[llm] act");
+      return object;
+    });
   },
 };
