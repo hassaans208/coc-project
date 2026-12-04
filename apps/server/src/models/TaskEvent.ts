@@ -12,6 +12,8 @@ export const TASK_EVENT_ACTIONS = [
   "ASKED",
   "ANSWERED",
   "BLOCKED",
+  /** Logged by the stuck-task sweeper — flagged by the system, not a decision by any recruit. */
+  "FLAGGED",
 ] as const;
 
 export type TaskEventAction = (typeof TASK_EVENT_ACTIONS)[number];

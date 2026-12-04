@@ -1,6 +1,7 @@
 import dotenv from "dotenv";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Queue, Worker } from "bullmq";
 import { Emitter as RedisEmitter } from "@socket.io/redis-emitter";
 import { connectDb } from "@chain-of-command/server/db";
 import { createRedisConnection } from "@chain-of-command/server/redis";
@@ -9,6 +10,10 @@ import { setDefaultEmitter } from "@chain-of-command/server/orchestrator/emitter
 import { createOrchestratorEmitter } from "@chain-of-command/server/sockets/orchestratorEmitter";
 import { runActHop, runClassifyHop } from "@chain-of-command/server/orchestrator/run";
 import { runPlaybookAdvance, runPlaybookStepResume } from "@chain-of-command/server/orchestrator/playbooks";
+import { sweepStuckTasks } from "@chain-of-command/server/orchestrator/stuckTaskSweeper";
+
+const STUCK_TASK_SWEEP_QUEUE = "stuck-task-sweep";
+const STUCK_TASK_SWEEP_INTERVAL_MS = 5 * 60_000;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
@@ -41,12 +46,28 @@ async function main() {
   worker.on("failed", (job, err) => console.error(`worker: job ${job?.id} (${job?.name}) failed:`, err.message));
   console.log("worker: listening for orchestrator jobs");
 
+  // Its own queue, not a job type on the per-task orchestrator queue — the
+  // sweep isn't triggered by any task's lifecycle, it's a schedule.
+  // upsertJobScheduler is idempotent on its id: restarting the worker
+  // re-registers the same schedule rather than adding a second one.
+  const sweepQueue = new Queue(STUCK_TASK_SWEEP_QUEUE, { connection: createRedisConnection() });
+  await sweepQueue.upsertJobScheduler("stuck-task-sweep", { every: STUCK_TASK_SWEEP_INTERVAL_MS }, { name: "sweep" });
+  const sweepWorker = new Worker(
+    STUCK_TASK_SWEEP_QUEUE,
+    async () => {
+      await sweepStuckTasks();
+    },
+    { connection: createRedisConnection() }
+  );
+  sweepWorker.on("failed", (job, err) => console.error(`worker: stuck-task sweep failed:`, err.message));
+  console.log(`worker: stuck-task sweep scheduled every ${STUCK_TASK_SWEEP_INTERVAL_MS / 60_000} minutes`);
+
   // Graceful drain: BullMQ's worker.close() waits for any active job to
   // finish before resolving, rather than killing it mid-hop — exactly what
   // PM2's reload needs for a zero-downtime-ish worker restart in Phase 6.
   const shutdown = async () => {
     console.log("worker: shutting down, draining active job(s)…");
-    await worker.close();
+    await Promise.all([worker.close(), sweepWorker.close(), sweepQueue.close()]);
     process.exit(0);
   };
   process.on("SIGTERM", shutdown);

@@ -213,7 +213,13 @@ export async function runActHop(orgId: string, taskId: string): Promise<void> {
   await advanceAgentChain(task, getDefaultEmitter());
 }
 
-async function escalateToTopOfChain(task: HydratedDocument<TaskDoc>, fromRecruit: RecruitPlain, allDesignations: DesignationPlain[], emitter: OrchestratorEmitter) {
+export async function escalateToTopOfChain(
+  task: HydratedDocument<TaskDoc>,
+  fromRecruit: RecruitPlain,
+  allDesignations: DesignationPlain[],
+  emitter: OrchestratorEmitter,
+  reasoning: string = "Hop limit reached — force-escalated to the top of the chain of command"
+) {
   const orgId = task.orgId;
   const actingDesignation = allDesignations.find((d) => d.id === fromRecruit.designationId)!;
   const top = getTopOfChain(actingDesignation, allDesignations);
@@ -229,7 +235,7 @@ async function escalateToTopOfChain(task: HydratedDocument<TaskDoc>, fromRecruit
     "ESCALATED",
     fromRecruit.id,
     topRecruit?._id.toString() ?? null,
-    "Hop limit reached — force-escalated to the top of the chain of command",
+    reasoning,
     emitter
   );
 }

@@ -11,6 +11,11 @@ export default defineConfig({
     // trips, and the full suite run (15 mongodb-memory-server instances at
     // once) adds contention on top of that.
     testTimeout: 30000,
-    hookTimeout: 20000,
+    // Bumped alongside testTimeout, same reason — Phase 2 added several more
+    // mongodb-memory-server-backed suites (toolRegistry, taskConcurrency,
+    // stuckTaskSweeper), and beforeAll/afterAll's own connect/seed/disconnect
+    // work is exactly what contends for CPU when the full suite spins up
+    // ~18 of these at once.
+    hookTimeout: 40000,
   },
 });
