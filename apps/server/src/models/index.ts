@@ -9,3 +9,4 @@ export * from "./Message.js";
 export * from "./RoleContract.js";
 export * from "./Playbook.js";
 export * from "./Integration.js";
+export * from "./ToolCallResult.js";

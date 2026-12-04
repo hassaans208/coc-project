@@ -1,5 +1,6 @@
 import { isToolAllowed } from "./tools.js";
 import type { RoleContractPlain } from "./roleContractTypes.js";
+import { ToolCallResult } from "../models/index.js";
 
 export type ToolSideEffect = "none" | "draft" | "publish" | "spend";
 
@@ -101,6 +102,25 @@ export async function callTool(
 
   if ((tool.sideEffect === "publish" || tool.sideEffect === "spend") && !context.approved) {
     return { ok: false, blocked: true, summary: `Tool "${toolId}" requires human approval first (side effect: ${tool.sideEffect})` };
+  }
+
+  // Only a real-world side effect needs this — "none"/"draft" tools have
+  // nothing to double up on. Keyed by {orgId, task, toolId}: a job retried
+  // after a crash (the handler actually ran, but the job never got acked)
+  // must read this instead of calling linkedin_ads.launch (or a real
+  // Slack post) a second time.
+  if (tool.sideEffect === "publish" || tool.sideEffect === "spend") {
+    const existing = await ToolCallResult.findOne({ orgId: context.orgId, task: context.taskId, toolId });
+    if (existing) return existing.result as CallToolResult;
+
+    const result = await tool.handler(input, context);
+    const callResult: CallToolResult = { ...result, blocked: false };
+    await ToolCallResult.findOneAndUpdate(
+      { orgId: context.orgId, task: context.taskId, toolId },
+      { $setOnInsert: { result: callResult } },
+      { upsert: true }
+    );
+    return callResult;
   }
 
   const result = await tool.handler(input, context);
