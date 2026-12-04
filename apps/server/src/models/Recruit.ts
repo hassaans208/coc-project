@@ -10,6 +10,7 @@ export interface RecruitDoc {
   email: string;
   designation: Types.ObjectId;
   clerkUserId?: string;
+  slackUserId?: string;
   phone?: string;
   provider?: string;
   model?: string;
@@ -25,6 +26,7 @@ const recruitSchema = new Schema<RecruitDoc>(
     email: { type: String, required: true },
     designation: { type: Schema.Types.ObjectId, ref: "Designation", required: true },
     clerkUserId: { type: String },
+    slackUserId: { type: String },
     phone: { type: String },
     provider: { type: String },
     model: { type: String },

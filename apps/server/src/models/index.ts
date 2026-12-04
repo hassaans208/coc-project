@@ -8,3 +8,4 @@ export * from "./Room.js";
 export * from "./Message.js";
 export * from "./RoleContract.js";
 export * from "./Playbook.js";
+export * from "./Integration.js";

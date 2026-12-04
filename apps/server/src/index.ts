@@ -13,6 +13,8 @@ import { credentialsRouter } from "./routes/credentials.js";
 import { orgRouter } from "./routes/org.js";
 import { dashboardRouter } from "./routes/dashboard.js";
 import { roleContractsRouter } from "./routes/roleContracts.js";
+import { integrationsRouter } from "./routes/integrations.js";
+import { startSlackBot, wrapEmitterWithSlack } from "./slack/bot.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
@@ -34,7 +36,9 @@ async function main() {
   });
 
   const httpServer = createServer(app);
-  const { emitter } = createSocketServer(httpServer);
+  const { emitter: socketEmitter } = createSocketServer(httpServer);
+  const emitter = wrapEmitterWithSlack(socketEmitter);
+  startSlackBot(emitter);
 
   app.use("/api/tasks", tasksRouter(emitter));
   app.use("/api/recruits", recruitsRouter());
@@ -42,6 +46,7 @@ async function main() {
   app.use("/api/org", orgRouter());
   app.use("/api/dashboard", dashboardRouter());
   app.use("/api/role-contracts", roleContractsRouter());
+  app.use("/api/integrations", integrationsRouter());
 
   app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     console.error("API error:", err.name, err.message);
