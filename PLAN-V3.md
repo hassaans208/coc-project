@@ -11,26 +11,22 @@ and automated test/deploy.
 
 ## Waiting on Hassaan
 
-These block the phase listed next to them. Nothing blocks starting Phase 0.
+Done: Redis (running, `maxmemory-policy=noeviction`, `appendonly=yes`,
+`REDIS_URL` in `.env` — verified directly, Phase 0 didn't even need to wait);
+GitHub repo (remote added, branch renamed to `main`); a production server,
+reachable by SSH, with its deploy path set; GitHub Secrets and Variables
+(`SSH_PRIVATE_KEY_B64`, `SSH_KNOWN_HOSTS`, `SSH_USER`, `SSH_IP`, `SSH_PORT`,
+`DEPLOY_PATH`, `APP_URL`) all set. None of these values get written into
+this plan or anywhere else in the repo — `scripts/server-setup.md` gets the
+real server details in Phase 6, never the key itself.
 
-- **Redis running locally, now (blocks Phase 1).** The binary is already
-  installed (`/usr/bin/redis-server`) but the service isn't running and
-  `REDIS_URL` isn't in `.env`. `sudo systemctl enable --now redis-server`,
-  then add `REDIS_URL=redis://127.0.0.1:6379` to `.env`. Phase 0's `/readyz`
-  check can be verified without this (it'll correctly report Redis down);
-  Phase 1 (the job queue) can't start without it.
-- **A GitHub repository (blocks Phase 5) — you'll handle this.** `git
-  remote -v` is currently empty — this repo has no remote at all. You'll
-  rename `master` to `main` and create the GitHub repo before Phase 5.
-- **A production server reachable by SSH, plus GitHub Secrets/Variables
-  (blocks Phase 6 only).** Not needed until Phase 6. When ready: the deploy
-  key generation commands and the exact Secrets/Variables to set are in
-  V3.md's appendix — I'll ask again when Phase 5 is done rather than before,
-  since the server details (IP, deploy user, path) aren't needed any earlier.
-- **Optional, any time, no phase blocks on these**: `OTEL_EXPORTER_OTLP_ENDPOINT`,
-  `SENTRY_DSN` / `VITE_SENTRY_DSN`, `METRICS_TOKEN` for Phase 3. Every one of
-  these is designed to be a no-op when unset, per V3.md's own constraint —
-  Phase 3 will build and test that no-op path first.
+Still open, nothing blocks on these:
+
+- **Optional observability env vars**: `OTEL_EXPORTER_OTLP_ENDPOINT`,
+  `SENTRY_DSN` / `VITE_SENTRY_DSN`, `METRICS_TOKEN` for Phase 3. Every one
+  of these is designed to be a no-op when unset, per V3.md's own
+  constraint — Phase 3 will build and test that no-op path first, so there's
+  no urgency to set these before then.
 
 ---
 
@@ -380,8 +376,6 @@ you why" trigger from V2.md's guardrail, carried over.
   mechanics can't be nailed down from this plan alone — expect some
   back-and-forth once we're there, which is why its estimate includes
   debugging time rather than just the YAML.
-- **No GitHub remote exists yet.** Phases 5 and 6 are blocked on this
-  specifically (not Phases 0–4), flagged under "Waiting on Hassaan" above.
 - **Mock mode must keep working everywhere**, per your own constraint —
   every new piece (job queue, rate limiter, tracing, metrics) needs a
   verified no-dependency-configured path, not just a "works when everything
