@@ -247,36 +247,63 @@ you why" trigger from V2.md's guardrail, carried over.
   design kept all 87 existing tests passing unmodified (only a vitest
   `testTimeout` bump, 15s → 30s, for the extra round trips the design adds).
 
-### Phase 2: Idempotency and task state machine
+### Phase 2: Idempotency and task state machine ✅ done
 
-- [ ] `publish`/`spend` tool calls (`toolRegistry.ts`'s `callTool`) store
+- [x] `publish`/`spend` tool calls (`toolRegistry.ts`'s `callTool`) store
       their result keyed by the same idempotency key *before* returning
       success — a retry reads the stored result instead of calling
       `linkedin_ads.launch` (or Phase 5's real Slack post) a second time.
-- [ ] Pure `taskTransitions.ts`: an explicit table of allowed `TaskStatus`
+      (Keyed on `{orgId, task, toolId}` — a new `ToolCallResult` model, not
+      reusing `TaskEvent`'s `{orgId, task, hop, action}` key, since a tool
+      call isn't itself a hop/action pair.)
+- [x] Pure `taskTransitions.ts`: an explicit table of allowed `TaskStatus`
       transitions (e.g. `AWAITING_HUMAN → IN_PROGRESS | REJECTED`, never
       `→ DONE` directly) plus a `canTransition`/`assertTransition` pair.
       Every current inline `task.status = "..."` assignment in
-      `run.ts`/`playbooks.ts` routes through it. Unit-test every allowed
-      and forbidden transition — this is new pure-function test surface,
-      not edits to the 31 existing orchestrator tests.
-- [ ] `version` field on `Task` (optimistic concurrency): writes include
-      the expected version; a mismatch means someone else already handled
-      it, and the job retries (re-reads current state) instead of
-      overwriting. `resumeFromHuman`'s `APPROVE`/`REJECT` paths are where
-      this actually matters (two approvers racing).
-- [ ] Stuck-task sweeper: a repeatable BullMQ job scanning for tasks
-      `IN_PROGRESS` past a configurable limit, retrying or escalating them
-      with a `TaskEvent` explaining why (reusing `escalateToTopOfChain`'s
-      existing escalation path where applicable, not a new one).
-- [ ] Acceptance:
-  - [ ] A test helper forces the same spend job to run twice: exactly one
+      `run.ts`/`playbooks.ts` routes through it (via a `setStatus()`
+      convenience that asserts then assigns). Unit-test every allowed
+      and forbidden transition — new pure-function test surface, not edits
+      to the existing orchestrator tests. Wiring this up caught a real
+      latent bug: `runPlaybookAdvance` can legitimately call
+      `completePlaybook` a second time for an already-`DONE` parent task
+      (the same "cheap no-op recursion" its `REJECTED` branch already
+      guarded against) — fixed with the same guard, rather than weakening
+      the table to allow a `DONE` self-loop.
+- [x] `version` field on `Task` (optimistic concurrency) — Mongoose's own
+      `optimisticConcurrency`/`versionKey` mechanism, given the field name
+      `version` rather than the default `__v`, so every existing `.save()`
+      call site is covered with zero changes to any of them. One deviation
+      from how this bullet originally described the failure mode: a
+      conflicting write **rejects with a typed `TaskConflictError`** (mapped
+      to HTTP 409 by the route layer) rather than silently re-reading state
+      and retrying — for a human approve/reject decision specifically,
+      silently discarding the loser's input and substituting whatever the
+      winner decided would be worse than telling them plainly that someone
+      else already handled it, which is also what the acceptance criterion
+      below actually asks for.
+- [x] Stuck-task sweeper: a repeatable job (its own queue, scheduled via
+      BullMQ's `upsertJobScheduler` — this installed BullMQ version's
+      replacement for the older repeat-option-on-`add()` API the bullet
+      originally assumed) scanning for tasks `IN_PROGRESS` past a
+      configurable limit (`STUCK_TASK_MINUTES`, default 30), escalating a
+      top-level task currently assigned to an agent to the top of the chain
+      of command (reusing `escalateToTopOfChain`, now exported, not a new
+      path) or — for a playbook subtask or a task with no agent assignee,
+      neither of which has a clean "top of chain" to escalate to — logging
+      a new `FLAGGED` `TaskEvent` explaining why instead.
+- [x] Acceptance:
+  - [x] A test helper forces the same spend job to run twice: exactly one
         tool result, one `TaskEvent`.
-  - [ ] Two concurrent `approve` requests on one task: one succeeds, one
-        gets a 409 with a clear "already handled" message.
-  - [ ] A task manually left `IN_PROGRESS` past the sweep limit gets picked
+  - [x] Two concurrent `approve` requests on one task: one succeeds, one
+        gets a 409 with a clear "already handled" message. Reproduced via
+        `Promise.allSettled` on two concurrent `resumeFromHuman` calls
+        (deterministic, not timing-dependent) for both `APPROVE` and
+        `REJECT`.
+  - [x] A task manually left `IN_PROGRESS` past the sweep limit gets picked
         up and gets an explanatory `TaskEvent`.
-- **Time estimate: 4–5 hours.**
+- **Time estimate: 4–5 hours.** 108/108 tests pass; no existing test needed
+  behavioral changes (two more vitest `testTimeout`/`hookTimeout` bumps for
+  the growing full-suite-contention pattern already seen in Phase 1).
 
 ### Phase 3: Observability
 
