@@ -9,6 +9,9 @@ dotenv.config({ path: path.resolve(__dirname, "../../../../.env") });
 const isLive = process.argv.includes("--live");
 if (!isLive) process.env.LLM_MODE = "mock";
 
+const { startCiMongoIfNeeded } = await import("../test/ciMongo.js");
+await startCiMongoIfNeeded();
+
 const { connectDb } = await import("../db.js");
 const { Department, Designation, Recruit, RoleContract } = await import("../models/index.js");
 const { seedOrgDefaults } = await import("../orgSeed.js");
