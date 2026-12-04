@@ -305,33 +305,71 @@ you why" trigger from V2.md's guardrail, carried over.
   behavioral changes (two more vitest `testTimeout`/`hookTimeout` bumps for
   the growing full-suite-contention pattern already seen in Phase 1).
 
-### Phase 3: Observability
+### Phase 3: Observability ✅ done
 
-- [ ] Structured JSON logs via `pino`, replacing every `console.log`/
-      `console.error` in `apps/server` and the new `apps/worker`. Every
-      line carries `orgId`/`taskId`/`jobId`/`traceId` where known.
-      Redaction list (secrets, tokens, full prompts, email bodies) with a
-      unit test asserting the redactor actually strips each listed field
-      from a sample log object.
-- [ ] OpenTelemetry: one trace per task, child spans per job, per LLM call
-      (`gemini.ts`'s `classify`/`act`), per tool call (`callTool`), per
-      Mongo/Redis call. No-op (no exporter registered) unless
-      `OTEL_EXPORTER_OTLP_ENDPOINT` is set — built and tested in the no-op
-      state first, since that's the default for every environment without
-      the env var.
-- [ ] `GET /metrics` (Prometheus text format), bearer-token-protected via
-      `METRICS_TOKEN`: tasks by status, job duration histograms, queue
-      depth, failed-job count, LLM latency/errors per provider, approvals
-      currently waiting.
-- [ ] Sentry init for `api`, `worker`, and the client, each only if its DSN
+- [x] Structured JSON logs via `pino`, replacing every `console.log`/
+      `console.error` in the pieces that actually run as part of the live
+      `api`/`worker` processes (startup, `redis.ts`, `gemini.ts`,
+      `rateLimiter.ts`, `orgScopePlugin.ts`, `slack/bot.ts`) — left the
+      standalone CLI scripts (`seed.ts`, `reset-for-v2.ts`, `eval/run.ts`)
+      on plain console output, since they're run directly by a developer
+      reading a terminal, not part of the deployed, log-aggregated
+      service. Every line carries `orgId`/`taskId`/`jobId` where in scope,
+      and `traceId`/`spanId` via a pino `mixin()` reading the active OTel
+      span — confirmed live to actually match between an API log line and
+      a worker log line for the same task (see acceptance below; this
+      didn't work on the first pass — see the follow-up fix it took).
+      Redaction list (secrets, tokens, full prompts, email) tested against
+      both a top-level and a one-level-nested field for each.
+- [x] OpenTelemetry: a root span per task (`createTask`), a child span per
+      job (classify/act/playbookAdvance/playbookStepResume — propagated
+      across the worker process boundary via the OTel API's own W3C
+      trace-context inject/extract against the BullMQ job data as the
+      carrier), per LLM call (`gemini.ts`'s `classify`/`act`), per tool
+      call (`callTool`). Per-Mongo/Redis-call spans come from
+      `@opentelemetry/instrumentation-mongodb`/`-ioredis`
+      auto-instrumentation rather than manual wrapping at dozens of call
+      sites. No-op unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set — verified
+      live in both states, including a configured-but-unreachable
+      endpoint (starts cleanly, a real task runs to completion through a
+      real worker, no crash from the exporter failing to reach a
+      collector that isn't there).
+- [x] `GET /metrics` (Prometheus text format via `prom-client`), bearer-
+      token-protected via `METRICS_TOKEN`: `tasks_by_status` and
+      `approvals_waiting` (computed at scrape time via the raw Mongo
+      driver — cross-org by nature, same escape hatch as the stuck-task
+      sweeper), `queue_depth`/`failed_job_count` (via a BullMQ
+      introspection `Queue`, the same one the Failed Jobs admin route
+      uses), `job_duration_seconds` (from the worker's own BullMQ
+      completed/failed listeners), `llm_latency_seconds`/`llm_errors_total`
+      (from `gemini.ts`). Exposed on **both** processes — the API's
+      `/metrics` and a second one on the worker (a bare `node:http`
+      server, `WORKER_METRICS_PORT`, default 9091 — not worth an Express
+      dependency for one route) — each process reporting what it actually
+      has visibility into; job/LLM metrics are only ever non-zero on the
+      worker, since that's the only process running hops.
+- [x] Sentry init for `api`, `worker`, and the client, each only if its DSN
       env var (`SENTRY_DSN` / `VITE_SENTRY_DSN`) is set.
-- [ ] Acceptance:
-  - [ ] Run the demo campaign task; the same trace id appears in both API
-        and worker log lines for that task.
-  - [ ] `/metrics` returns 401 with no token, 200 with the right one.
-  - [ ] A thrown error appears in Sentry once a DSN is set — you'll verify
-        this one directly, since it needs a real Sentry project.
-- **Time estimate: 4–5 hours.**
+- [x] Acceptance:
+  - [x] Run the demo campaign task; the same trace id appears in both API
+        and worker log lines for that task. Live-verified — and this one
+        genuinely failed on the first pass: the pino logger had no
+        connection to the active span at all, and the only log lines that
+        existed ran either before any span existed or outside the span's
+        active context (BullMQ's own completed/failed listeners fire
+        *after* the job's span context block exits). Fixed with the
+        mixin plus a "task created"/"job started" log line placed
+        actually inside each span, then reran the same live check to
+        confirm the same traceId shows up on both sides.
+  - [x] `/metrics` returns 401 with no token, 200 with the right one.
+        Live-verified on both the API and the worker's own `/metrics`.
+  - [ ] A thrown error appears in Sentry once a DSN is set — yours to
+        verify, since it needs a real Sentry project. Mechanically
+        verified as far as this side can: Sentry initializes cleanly with
+        a syntactically-valid but fake DSN, and a real job failure flows
+        through `captureException` without affecting the worker's own
+        error handling.
+- **Time estimate: 4–5 hours.** 131/131 tests pass.
 
 ### Phase 4: Data safety
 
