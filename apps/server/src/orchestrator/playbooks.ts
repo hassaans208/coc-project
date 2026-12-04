@@ -64,7 +64,7 @@ export async function createSubtasksForPlaybook(
   for (const subtask of subtasks) {
     await emitter.taskUpdated(subtask);
   }
-  await logEvent(orgId, parentTask._id, "CREATED", null, null, `Started playbook "${playbook.name}" with ${subtasks.length} steps`, emitter);
+  await logEvent(orgId, parentTask, "CREATED", null, null, `Started playbook "${playbook.name}" with ${subtasks.length} steps`, emitter);
 
   await advancePlaybook(orgId, parentTask._id.toString(), emitter);
 }
@@ -121,7 +121,7 @@ async function dispatchPlaybookStep(
       subtask.status = "REJECTED";
       await subtask.save();
       await emitter.taskUpdated(subtask);
-      await logEvent(orgId, subtask._id, "REJECTED", null, null, "No human recruit exists to give final spend approval", emitter);
+      await logEvent(orgId, subtask, "REJECTED", null, null, "No human recruit exists to give final spend approval", emitter);
       return;
     }
 
@@ -131,7 +131,7 @@ async function dispatchPlaybookStep(
     await emitter.taskUpdated(subtask);
     await logEvent(
       orgId,
-      subtask._id,
+      subtask,
       "ESCALATED",
       ownerRecruit?._id.toString() ?? null,
       approver._id.toString(),
@@ -146,7 +146,7 @@ async function dispatchPlaybookStep(
     subtask.status = "REJECTED";
     await subtask.save();
     await emitter.taskUpdated(subtask);
-    await logEvent(orgId, subtask._id, "REJECTED", null, null, "No recruit fills this step's owner designation", emitter);
+    await logEvent(orgId, subtask, "REJECTED", null, null, "No recruit fills this step's owner designation", emitter);
     return;
   }
 
@@ -154,7 +154,7 @@ async function dispatchPlaybookStep(
   subtask.status = recruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS";
   await subtask.save();
   await emitter.taskUpdated(subtask);
-  await logEvent(orgId, subtask._id, "ROUTED", null, recruit._id.toString(), step.deliverable, emitter);
+  await logEvent(orgId, subtask, "ROUTED", null, recruit._id.toString(), step.deliverable, emitter);
 
   if (recruit.type === "AGENT") {
     await runPlaybookStepAgent(subtask, toPlainRecruit(recruit), step, emitter);
@@ -206,7 +206,7 @@ export async function runPlaybookStepAgent(
     subtask.status = "AWAITING_HUMAN";
     await subtask.save();
     await emitter.taskUpdated(subtask);
-    await logEvent(orgId, subtask._id, "ASKED", recruit.id, subtask.createdBy.toString(), action.question || action.reasoning, emitter);
+    await logEvent(orgId, subtask, "ASKED", recruit.id, subtask.createdBy.toString(), action.question || action.reasoning, emitter);
     return;
   }
 
@@ -234,7 +234,7 @@ export async function runPlaybookStepAgent(
     );
     await logEvent(
       orgId,
-      subtask._id,
+      subtask,
       toolResult.blocked ? "BLOCKED" : "DECIDED",
       recruit.id,
       null,
@@ -255,7 +255,7 @@ export async function runPlaybookStepAgent(
   subtask.status = "DONE";
   await subtask.save();
   await emitter.taskUpdated(subtask);
-  await logEvent(orgId, subtask._id, "DECIDED", recruit.id, null, action.reasoning, emitter);
+  await logEvent(orgId, subtask, "DECIDED", recruit.id, null, action.reasoning, emitter);
 
   await advancePlaybook(orgId, subtask.parentTask!.toString(), emitter);
 }
@@ -281,7 +281,7 @@ async function completePlaybook(
   parentTask.payload = { ...(parentTask.payload as object | undefined), output: summary };
   await parentTask.save();
   await emitter.taskUpdated(parentTask);
-  await logEvent(orgId, parentTask._id, "DECIDED", null, null, `Playbook "${playbook.name}" completed`, emitter);
+  await logEvent(orgId, parentTask, "DECIDED", null, null, `Playbook "${playbook.name}" completed`, emitter);
 }
 
 /** The dispatcher loop: re-run after every step completes to fan out whatever newly became unblocked. */
@@ -301,7 +301,7 @@ export async function advancePlaybook(orgId: string, parentTaskId: string, emitt
       parentTask.status = "REJECTED";
       await parentTask.save();
       await emitter.taskUpdated(parentTask);
-      await logEvent(orgId, parentTask._id, "REJECTED", null, null, "A playbook step was rejected", emitter);
+      await logEvent(orgId, parentTask, "REJECTED", null, null, "A playbook step was rejected", emitter);
     }
     return;
   }
@@ -335,7 +335,7 @@ async function rejectPlaybookRun(orgId: string, parentTaskId: string, reasoning:
   parentTask.status = "REJECTED";
   await parentTask.save();
   await emitter.taskUpdated(parentTask);
-  await logEvent(orgId, parentTask._id, "REJECTED", null, null, reasoning, emitter);
+  await logEvent(orgId, parentTask, "REJECTED", null, null, reasoning, emitter);
 }
 
 /** Resumes a playbook *step* (not a single task) after a human answers a question or approves/rejects a spend gate. */
@@ -352,7 +352,7 @@ export async function resumePlaybookSubtaskFromHuman(
     subtask.status = "REJECTED";
     await subtask.save();
     await emitter.taskUpdated(subtask);
-    await logEvent(orgId, subtask._id, "REJECTED", humanRecruit.id, null, decision.reasoning, emitter);
+    await logEvent(orgId, subtask, "REJECTED", humanRecruit.id, null, decision.reasoning, emitter);
     await rejectPlaybookRun(orgId, parentTaskId, `Step "${subtask.title}" was rejected: ${decision.reasoning}`, emitter);
     return subtask;
   }
@@ -372,7 +372,7 @@ export async function resumePlaybookSubtaskFromHuman(
     subtask.status = "IN_PROGRESS";
     await subtask.save();
     await emitter.taskUpdated(subtask);
-    await logEvent(orgId, subtask._id, "ANSWERED", humanRecruit.id, askingRecruitDoc._id.toString(), decision.reasoning, emitter);
+    await logEvent(orgId, subtask, "ANSWERED", humanRecruit.id, askingRecruitDoc._id.toString(), decision.reasoning, emitter);
 
     const playbook = await Playbook.findOne({ _id: subtask.playbookId!, orgId });
     const step = playbook?.steps.find((s) => s.id === subtask.playbookStepId);
@@ -385,7 +385,7 @@ export async function resumePlaybookSubtaskFromHuman(
     subtask.payload = { ...getStepPayload(subtask), output: decision.reasoning };
     await subtask.save();
     await emitter.taskUpdated(subtask);
-    await logEvent(orgId, subtask._id, "APPROVED", humanRecruit.id, null, decision.reasoning, emitter);
+    await logEvent(orgId, subtask, "APPROVED", humanRecruit.id, null, decision.reasoning, emitter);
     await advancePlaybook(orgId, parentTaskId, emitter);
     return subtask;
   }
