@@ -9,6 +9,7 @@ import { noopEmitter, type OrchestratorEmitter } from "./emitter.js";
 import { findRecruitForDesignation, loadAllDesignations, logEvent } from "./run.js";
 import type { HumanDecisionInput } from "./run.js";
 import { getActiveContract } from "./roleContracts.js";
+import { callTool } from "./toolRegistry.js";
 import type { DesignationPlain, RecruitPlain } from "./types.js";
 
 /** A playbook step's own payload shape — distinct from a single task's TaskPayload (no category/budget/classification). */
@@ -200,7 +201,7 @@ export async function runPlaybookStepAgent(
 
   if (action.action === "ask") {
     const payload = getStepPayload(subtask);
-    subtask.payload = { ...payload, awaitingQuestion: action.question ?? action.reasoning };
+    subtask.payload = { ...payload, awaitingQuestion: action.question || action.reasoning };
     subtask.currentAssignee = subtask.createdBy;
     subtask.status = "AWAITING_HUMAN";
     await subtask.save();
@@ -215,7 +216,41 @@ export async function runPlaybookStepAgent(
   // "||" rather than "??": a model can return output as a present-but-empty
   // string (observed live) rather than omitting the field, and "??" only
   // falls back on null/undefined, silently producing a blank step result.
-  const output = action.output || action.reasoning;
+  let output = action.output || action.reasoning;
+
+  // The "launch" step is a spend tool call, not just narration — gated by
+  // the same callTool() path any tool call goes through, no exceptions.
+  // Its "approved" context isn't hardcoded true: it's a real check of the
+  // sibling approval step, so the gate still refuses if this step is ever
+  // reached without one (today the playbook's own dependsOn guarantees it
+  // always has been, by construction).
+  if (step.id === "launch" && contract) {
+    const approvalSubtask = await Task.findOne({ orgId, parentTask: subtask.parentTask, playbookStepId: "approval" });
+    const toolResult = await callTool(
+      "linkedin_ads.launch",
+      { package: output },
+      { orgId, taskId: subtask._id.toString(), approved: approvalSubtask?.status === "DONE" },
+      contract
+    );
+    await logEvent(
+      orgId,
+      subtask._id,
+      toolResult.blocked ? "BLOCKED" : "DECIDED",
+      recruit.id,
+      null,
+      `[linkedin_ads.launch] ${toolResult.summary}`,
+      emitter
+    );
+    if (toolResult.blocked || !toolResult.ok) {
+      subtask.status = "REJECTED";
+      await subtask.save();
+      await emitter.taskUpdated(subtask);
+      await advancePlaybook(orgId, subtask.parentTask!.toString(), emitter);
+      return;
+    }
+    output = `${output}\n\n[linkedin_ads.launch]: ${toolResult.summary}`;
+  }
+
   subtask.payload = { ...getStepPayload(subtask), output };
   subtask.status = "DONE";
   await subtask.save();

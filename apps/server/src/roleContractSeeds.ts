@@ -196,7 +196,7 @@ export const adsSpecialistContract: RoleContractPlain = {
       outputSchema: { platform: "string", targeting: "string", dailyBudget: "number", schedule: "string", estimatedReach: "string" },
     },
   ],
-  allowedTools: ["llm.generate"],
+  allowedTools: ["llm.generate", "linkedin_ads.launch"],
   authority: { maxBudget: 1_000, canDecide: ["targeting_plan"] },
   escalateWhen: ["Total budget exceeds your authority", "The brief has no clear platform"],
   askWhen: ["Total budget or campaign duration is missing"],
