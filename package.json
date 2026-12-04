@@ -4,10 +4,11 @@
   "version": "0.1.0",
   "workspaces": [
     "apps/client",
-    "apps/server"
+    "apps/server",
+    "apps/worker"
   ],
   "scripts": {
-    "dev": "concurrently -n server,client -c green,cyan \"npm run dev -w apps/server\" \"npm run dev -w apps/client\"",
+    "dev": "concurrently -n server,worker,client -c green,yellow,cyan \"npm run dev -w apps/server\" \"npm run build -w apps/server && npm run dev -w apps/worker\" \"npm run dev -w apps/client\"",
     "seed": "npm run seed -w apps/server",
     "test": "npm run test -w apps/server",
     "eval": "npm run eval -w apps/server"

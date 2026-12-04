@@ -11,7 +11,10 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
-    "declaration": false,
+    // true (not false) as of V3 Phase 1: apps/worker imports this package's
+    // compiled output via package.json "exports", which needs .d.ts files
+    // next to the .js to type-check against.
+    "declaration": true,
     "sourceMap": true
   },
   "include": ["src"]

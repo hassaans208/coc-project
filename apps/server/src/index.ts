@@ -9,6 +9,8 @@ import { connectDb } from "./db.js";
 import { getRedisConfigWarnings, pingRedis } from "./redis.js";
 import mongoose from "mongoose";
 import { createSocketServer } from "./sockets/index.js";
+import { BullMqJobQueue, setDefaultQueue } from "./orchestrator/jobQueue.js";
+import { setDefaultEmitter } from "./orchestrator/emitter.js";
 import { tasksRouter } from "./routes/tasks.js";
 import { recruitsRouter } from "./routes/recruits.js";
 import { credentialsRouter } from "./routes/credentials.js";
@@ -25,6 +27,18 @@ const PORT = process.env.PORT ? Number(process.env.PORT) : 4000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN ?? "http://localhost:5173";
 
 async function main() {
+  // The inline job queue is test-only and must never silently become a
+  // dev/prod fallback (see jobQueue.ts) — production has no excuse to be
+  // running hops inside API requests instead of a real worker process.
+  if (!process.env.REDIS_URL) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("REDIS_URL is required when NODE_ENV=production");
+    }
+    console.warn("REDIS_URL not set — falling back to the inline job queue (dev only; never valid in production)");
+  } else {
+    setDefaultQueue(new BullMqJobQueue());
+  }
+
   await connectDb();
   console.log("MongoDB: connected");
 
@@ -56,6 +70,11 @@ async function main() {
   const httpServer = createServer(app);
   const { emitter: socketEmitter } = createSocketServer(httpServer);
   const emitter = wrapEmitterWithSlack(socketEmitter);
+  // Used by job handlers running *in this process* — only reachable in
+  // practice when the inline adapter is active (no REDIS_URL): with the
+  // real queue, this process only enqueues, a separate worker process runs
+  // the hops and sets its own (Redis-emitter-backed) default emitter.
+  setDefaultEmitter(emitter);
   startSlackBot(emitter);
 
   app.use("/api/tasks", tasksRouter(emitter));

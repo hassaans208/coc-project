@@ -1,10 +1,12 @@
 import { clerkClient, verifyToken } from "@clerk/express";
+import { createAdapter } from "@socket.io/redis-adapter";
 import type { Server as HttpServer } from "node:http";
 import { Server, type Socket } from "socket.io";
 import { createTask } from "../orchestrator/run.js";
-import { Recruit, Task } from "../models/index.js";
+import { Recruit } from "../models/index.js";
 import type { OrchestratorEmitter } from "../orchestrator/emitter.js";
-import { getVisibleRecruitIdsForTask } from "../orchestrator/visibility.js";
+import { createOrchestratorEmitter } from "./orchestratorEmitter.js";
+import { createRedisConnection } from "../redis.js";
 
 declare module "socket.io" {
   interface Socket {
@@ -51,14 +53,23 @@ function extractOrgClaims(payload: Record<string, unknown>): { orgId: string | u
   };
 }
 
-function targetRooms(orgId: string, recruitIds: string[]): string[] {
-  return [`org:${orgId}:admins`, ...recruitIds.map((id) => `org:${orgId}:recruit:${id}`)];
-}
 
 export function createSocketServer(httpServer: HttpServer): { io: Server; emitter: OrchestratorEmitter } {
   const io = new Server(httpServer, {
     cors: { origin: process.env.CLIENT_ORIGIN ?? "http://localhost:5173" },
   });
+
+  // Lets the worker process's redis-emitter-backed OrchestratorEmitter reach
+  // sockets connected to *this* process — without it, task:updated/task:event
+  // published from a job the worker ran would never leave Redis. Skipped
+  // when there's no Redis configured (dev falls back to the inline queue
+  // adapter in that case too, so everything already runs in this one
+  // process and nothing crosses a process boundary to begin with).
+  if (process.env.REDIS_URL) {
+    const pubClient = createRedisConnection();
+    const subClient = pubClient.duplicate();
+    io.adapter(createAdapter(pubClient, subClient));
+  }
 
   io.use(async (socket: Socket, next) => {
     const token = socket.handshake.auth?.token as string | undefined;
@@ -114,22 +125,7 @@ export function createSocketServer(httpServer: HttpServer): { io: Server; emitte
     });
   });
 
-  const emitter: OrchestratorEmitter = {
-    async taskUpdated(task) {
-      const orgId = task.orgId;
-      const payload = task.toObject();
-      const recruitIds = await getVisibleRecruitIdsForTask(orgId, task._id, task.createdBy, task.currentAssignee);
-      io.to(targetRooms(orgId, recruitIds)).emit("task:updated", payload);
-    },
-    async taskEvent(event) {
-      const orgId = event.orgId;
-      const task = await Task.findOne({ _id: event.task, orgId }).select("createdBy currentAssignee");
-      const recruitIds = task
-        ? await getVisibleRecruitIdsForTask(orgId, event.task, task.createdBy, task.currentAssignee)
-        : [event.from?.toString(), event.to?.toString()].filter((id): id is string => Boolean(id));
-      io.to(targetRooms(orgId, recruitIds)).emit("task:event", event.toObject());
-    },
-  };
+  const emitter: OrchestratorEmitter = createOrchestratorEmitter(io);
 
   return { io, emitter };
 }
