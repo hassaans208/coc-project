@@ -19,9 +19,9 @@ These block the phase listed next to them. Nothing blocks starting Phase 0.
   then add `REDIS_URL=redis://127.0.0.1:6379` to `.env`. Phase 0's `/readyz`
   check can be verified without this (it'll correctly report Redis down);
   Phase 1 (the job queue) can't start without it.
-- **A GitHub repository (blocks Phase 5).** `git remote -v` is currently
-  empty — this repo has no remote at all. CI needs the repo hosted on
-  GitHub. Create one and push `master` before Phase 5.
+- **A GitHub repository (blocks Phase 5) — you'll handle this.** `git
+  remote -v` is currently empty — this repo has no remote at all. You'll
+  rename `master` to `main` and create the GitHub repo before Phase 5.
 - **A production server reachable by SSH, plus GitHub Secrets/Variables
   (blocks Phase 6 only).** Not needed until Phase 6. When ready: the deploy
   key generation commands and the exact Secrets/Variables to set are in
@@ -102,12 +102,14 @@ manually drain a queue.
 **Design decision to avoid rewriting those tests**: introduce a thin
 `JobQueue` interface with two implementations — a real BullMQ-backed one for
 `api`/`worker` processes, and a synchronous "run inline, right now" adapter
-used in tests (and dev, if Redis isn't configured — though Redis is required
-in Phase 1's actual acceptance criteria, so this is a test-only fallback,
-not a supported dev mode). `createTask()` and `resumeFromHuman()` keep their
-current signatures and keep returning the finished-or-paused task; the only
-thing that changes under the hood is whether "enqueue the next hop" means
-"call it directly" (tests, via the inline adapter) or "push a BullMQ job and
+used **only in tests**. This is not a dev-mode fallback: startup fails hard
+if `NODE_ENV=production` and `REDIS_URL` is missing — the inline adapter
+must never be reachable outside the test runner, since silently falling
+back to it in a real deployment would mean "durable job queue" quietly
+stops being true. `createTask()` and `resumeFromHuman()` keep their current
+signatures and keep returning the finished-or-paused task; the only thing
+that changes under the hood is whether "enqueue the next hop" means "call
+it directly" (tests, via the inline adapter) or "push a BullMQ job and
 return" (real processes). The pure step functions (`classify`, `route`,
 `act`, `validateAgentAction`, `advancePlaybook`'s one-step-dispatch) are
 untouched either way. If this design doesn't hold up once I'm actually
@@ -130,9 +132,24 @@ you why" trigger from V2.md's guardrail, carried over.
       backed rate limiter, the Socket.IO Redis adapter/emitter): retries on
       startup, throws a clear, specific error if `REDIS_URL` is missing or
       the connection fails after retries exhaust (not a silent hang).
+- [ ] `/readyz` also runs `CONFIG GET maxmemory-policy` and `CONFIG GET
+      appendonly` against Redis and adds a `warnings` array to the response
+      (not a 503 — these are configuration hygiene, not reachability) if
+      `maxmemory-policy` isn't `noeviction` (BullMQ job data must never be
+      evicted under memory pressure) or `appendonly` isn't `yes` (job state
+      needs to survive a Redis restart, same durability expectation as
+      Mongo). Both settings, and why they matter here, documented in
+      `scripts/server-setup.md` (created now, even though most of that
+      file's content — PM2, deploy user, directory layout — isn't written
+      until Phase 6).
 - [ ] Acceptance: with Redis stopped, `/readyz` returns 503 naming Redis;
-      `sudo systemctl start redis-server`, same request returns 200.
-- **Time estimate: 30–45 minutes.** Small and self-contained; starting here
+      `sudo systemctl start redis-server`, same request returns 200. With
+      Redis running but `maxmemory-policy` left at its default
+      (`noeviction` is actually Redis's own out-of-the-box default, so
+      this specifically needs a deliberately-misconfigured test instance
+      to exercise), `/readyz` still returns 200 with a non-empty `warnings`
+      array.
+- **Time estimate: 45–60 minutes.** Small and self-contained; starting here
   regardless of the Redis setup item above, since the "Redis down → 503"
   half of acceptance doesn't need Redis running yet.
 
@@ -143,12 +160,25 @@ you why" trigger from V2.md's guardrail, carried over.
       requires the same Mongo connection and model definitions as the API
       (shared via a workspace-local import path, not copy-pasted).
 - [ ] `JobQueue` interface + the real BullMQ implementation + the inline
-      test/dev-fallback implementation (see the design decision above).
-      One BullMQ queue (`"orchestrator"`), jobs distinguished by a `name`
-      field (`classify`, `act`, `playbookAdvance` — matching the hops
-      V3.md names, with `route` folded into `classify`'s own job since
-      routing is a synchronous, non-LLM, non-retryable pure function call
-      today and splitting it into its own job buys nothing).
+      test-only implementation (see the design decision above). One BullMQ
+      queue (`"orchestrator"`), jobs distinguished by a `name` field
+      (`classify`, `act`, `playbookAdvance` — matching the hops V3.md
+      names, with `route` folded into `classify`'s own job since routing
+      is a synchronous, non-LLM, non-retryable pure function call today
+      and splitting it into its own job buys nothing). Startup in `api`
+      and `worker` both fail immediately, with a specific error, if
+      `NODE_ENV=production` and `REDIS_URL` is missing — the inline
+      adapter is test-only and must never silently become a dev/prod
+      fallback.
+- [ ] **Moved up from Phase 2, since Phase 1's own "no lost or duplicated
+      TaskEvents" acceptance below depends on it existing already**:
+      idempotency key `taskId:hop:action` on every job; `TaskEvent` writes
+      become an upsert keyed on it (new unique index), so a job that runs
+      twice (a retry after a crash, where the first attempt actually
+      succeeded) writes exactly one event. Phase 2 still does the
+      tool-call-result and `Task.version` idempotency/concurrency work —
+      just not this specific piece, which is load-bearing for Phase 1's
+      own acceptance criteria.
 - [ ] The API's `createTask` / `resumeFromHuman` entry points change to:
       create/update the Task doc, enqueue the next hop, return. The
       socket/REST layer's immediate response describes "created, routing"
@@ -193,10 +223,6 @@ you why" trigger from V2.md's guardrail, carried over.
 
 ### Phase 2: Idempotency and task state machine
 
-- [ ] Idempotency key `taskId:hop:action` on every job; `TaskEvent` writes
-      become an upsert keyed on it (adding a unique index), so a job that
-      runs twice (a retry that actually succeeded before crashing) writes
-      exactly one event.
 - [ ] `publish`/`spend` tool calls (`toolRegistry.ts`'s `callTool`) store
       their result keyed by the same idempotency key *before* returning
       success — a retry reads the stored result instead of calling
@@ -289,7 +315,13 @@ you why" trigger from V2.md's guardrail, carried over.
 - [ ] Integration tests in CI against a Redis **service container** and
       `mongodb-memory-server` (new dev dependency) instead of the real
       dev database — `LLM_MODE=mock` always; CI never touches real API
-      keys or the dev Mongo/Redis instances.
+      keys or the dev Mongo/Redis instances. Most of the orchestrator's
+      integration tests keep using the inline `JobQueue` adapter (fast, no
+      process boundary to manage in CI) — but at least one end-to-end
+      test runs the demo task through the *real* BullMQ implementation and
+      a real `apps/worker` process, against the CI Redis service
+      container, so Phase 1's actual production code path (not just the
+      test adapter standing in for it) gets exercised in CI at least once.
 - [ ] Build steps for client, API, and worker (`npm run build` in each
       workspace — `apps/worker` needs a build script added, matching the
       API's existing `tsc -p tsconfig.json`).
