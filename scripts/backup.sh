@@ -15,7 +15,10 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source=lib/db-name.sh
 source "$SCRIPT_DIR/lib/db-name.sh"
 
-if [ -f "$REPO_ROOT/.env" ]; then
+# Only fall back to .env if the caller hasn't already exported
+# MONGODB_URI — an explicit override (e.g. pointing at a scratch database
+# for a backup/restore drill) must win, not get silently clobbered.
+if [ -z "${MONGODB_URI:-}" ] && [ -f "$REPO_ROOT/.env" ]; then
   set -a
   # shellcheck source=/dev/null
   source "$REPO_ROOT/.env"
