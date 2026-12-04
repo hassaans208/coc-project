@@ -42,7 +42,12 @@ export async function createSubtasksForPlaybook(
     playbook.steps.map((step) => ({
       orgId,
       title: `${playbook.name}: ${step.title}`,
-      description: step.deliverable,
+      // Always includes the original request, not just the step's generic
+      // deliverable label — a step with no dependencies (e.g. "brief") is
+      // otherwise given no way to know what was actually asked for. Any
+      // dependency outputs get appended later, at dispatch time, once they
+      // actually exist (see dispatchPlaybookStep).
+      description: `Original request: "${parentTask.title}" — ${parentTask.description}\n\nYour task: ${step.deliverable}`,
       status: "PENDING",
       currentAssignee: null,
       createdBy: parentTask.createdBy,
@@ -82,9 +87,28 @@ async function dispatchPlaybookStep(
   parentTask: HydratedDocument<TaskDoc>,
   subtask: HydratedDocument<TaskDoc>,
   step: PlaybookStepDoc,
+  byStepId: Map<string, HydratedDocument<TaskDoc>>,
   emitter: OrchestratorEmitter
 ): Promise<void> {
   const orgId = parentTask.orgId;
+
+  // Dependency outputs only exist now, at dispatch time (not when the
+  // subtask was created, before any dependency had run) — append them here
+  // so the step's agent actually sees what the steps it depends on produced,
+  // per "each step's output is stored and passed as input to dependent
+  // steps." Appending rather than templating from scratch preserves any
+  // earlier Q&A already folded into the description by an ANSWER resume.
+  const dependencyContext = step.dependsOn
+    .map((depId) => {
+      const dep = byStepId.get(depId);
+      const output = (dep?.payload as { output?: string } | undefined)?.output;
+      return output ? `Completed step "${dep!.title}":\n${output}` : null;
+    })
+    .filter((line): line is string => line !== null);
+  if (dependencyContext.length > 0) {
+    subtask.description = `${subtask.description}\n\n${dependencyContext.join("\n\n")}`;
+    await subtask.save();
+  }
 
   if (step.requiresApproval) {
     const allDesignations = await loadAllDesignations(orgId);
@@ -181,14 +205,17 @@ export async function runPlaybookStepAgent(
     subtask.status = "AWAITING_HUMAN";
     await subtask.save();
     await emitter.taskUpdated(subtask);
-    await logEvent(orgId, subtask._id, "ASKED", recruit.id, subtask.createdBy.toString(), action.question ?? action.reasoning, emitter);
+    await logEvent(orgId, subtask._id, "ASKED", recruit.id, subtask.createdBy.toString(), action.question || action.reasoning, emitter);
     return;
   }
 
   // decide/delegate/escalate: a draft role has no meaningful delegate/escalate
   // target for a single narrow step, so its reasoning or output is taken as
   // the step's result either way rather than stalling the whole playbook.
-  const output = action.output ?? action.reasoning;
+  // "||" rather than "??": a model can return output as a present-but-empty
+  // string (observed live) rather than omitting the field, and "??" only
+  // falls back on null/undefined, silently producing a blank step result.
+  const output = action.output || action.reasoning;
   subtask.payload = { ...getStepPayload(subtask), output };
   subtask.status = "DONE";
   await subtask.save();
@@ -263,7 +290,7 @@ export async function advancePlaybook(orgId: string, parentTaskId: string, emitt
   if (!readySubtask) return;
 
   const step = stepById.get(readySubtask.playbookStepId!)!;
-  await dispatchPlaybookStep(parentTask, readySubtask, step, emitter);
+  await dispatchPlaybookStep(parentTask, readySubtask, step, byStepId, emitter);
   await advancePlaybook(orgId, parentTaskId, emitter);
 }
 

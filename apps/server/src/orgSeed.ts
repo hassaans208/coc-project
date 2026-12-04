@@ -175,7 +175,13 @@ export async function seedOrgDefaults(orgId: string, cmoEmail: string): Promise<
           {
             orgId,
             name: "Paid social campaign",
-            triggerCategories: ["campaign"],
+            // Both "campaign" and "campaign_execution" are valid classify()
+            // outputs for the same kind of request ("run a $300 campaign on
+            // LinkedIn") — observed live, the model sometimes picks the more
+            // specific "campaign_execution" (also a real category, already
+            // in the Marketing Manager's own canDecide list) over the
+            // broader "campaign". Both should trigger this playbook.
+            triggerCategories: ["campaign", "campaign_execution"],
             description: 'Matches a request like "run a $300 campaign on LinkedIn" — plans, drafts, prices and reports on a paid social campaign end to end.',
             steps: [
               {

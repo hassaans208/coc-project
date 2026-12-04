@@ -297,7 +297,7 @@ export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter
     let outcome = validateAgentAction(rawAction, designation, allDesignations, context);
 
     if (outcome.action.action === "ask") {
-      await handleAsk(task, recruit, outcome.action.question ?? outcome.action.reasoning, emitter);
+      await handleAsk(task, recruit, outcome.action.question || outcome.action.reasoning, emitter);
       return;
     }
 
@@ -309,7 +309,7 @@ export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter
         const retryOutcome = validateAgentAction(retryRawAction, designation, allDesignations, context);
 
         if (retryOutcome.action.action === "ask") {
-          await handleAsk(task, recruit, retryOutcome.action.question ?? retryOutcome.action.reasoning, emitter);
+          await handleAsk(task, recruit, retryOutcome.action.question || retryOutcome.action.reasoning, emitter);
           return;
         }
 
