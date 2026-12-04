@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    # Redis for BullMQ/the rate limiter; MongoDB is handled separately —
+    # test/ciMongo.ts spins up an ephemeral, transaction-capable
+    # mongodb-memory-server replica set whenever CI=true, which is lower
+    # ceremony here than a service container (no rs.initiate() step) and
+    # keeps the test suite from ever touching the real dev database.
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    env:
+      CI: true
+      NODE_ENV: test
+      LLM_MODE: mock
+      REDIS_URL: redis://localhost:6379
+      # The one test that spawns a real apps/worker process and runs a
+      # task through it end to end, rather than the inline test adapter —
+      # see realWorkerProcess.e2e.test.ts. Needs apps/server's dist already
+      # built (the "Build server" step below), which no other test here does.
+      RUN_E2E_WORKER_TEST: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck (server)
+        run: npx tsc --noEmit -p apps/server/tsconfig.json
+
+      - name: Build server
+        # apps/worker imports @chain-of-command/server via package exports
+        # pointing at ./dist/*.js, not source — both its own typecheck
+        # below and the real-worker-process e2e test need this first.
+        run: npm run build -w apps/server
+
+      - name: Typecheck (worker)
+        run: npx tsc --noEmit -p apps/worker/tsconfig.json
+
+      - name: Typecheck (client)
+        run: npx tsc --noEmit -p apps/client/tsconfig.json
+
+      - name: Unit + integration tests
+        run: npm test
+
+      - name: Eval harness (mock mode)
+        run: npm run eval
+
+      - name: Build client
+        run: npm run build -w apps/client
+
+      - name: Build worker
+        run: npm run build -w apps/worker
