@@ -53,8 +53,12 @@ export function startSlackBot(emitter: OrchestratorEmitter): App | null {
     clientId: process.env.SLACK_CLIENT_ID,
     clientSecret: process.env.SLACK_CLIENT_SECRET,
     stateSecret: process.env.ENCRYPTION_KEY,
-    scopes: ["chat:write", "commands", "im:history", "im:write", "users:read", "users:read.email"],
+    scopes: ["chat:write", "commands", "im:history", "im:write", "users:read", "users:read.email", "channels:read", "groups:read"],
     installationStore: slackInstallationStore,
+  });
+
+  app.error(async (error) => {
+    console.error("Slack: unhandled error in a listener", error);
   });
 
   async function handleTaskRequest(orgId: string, slackUserId: string, botToken: string, text: string, say: (msg: string) => Promise<unknown>) {

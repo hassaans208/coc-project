@@ -9,7 +9,16 @@ function decryptBotToken(integration: Pick<IntegrationDoc, "encryptedBotToken" |
   return decryptSecret({ encryptedKey: integration.encryptedBotToken, iv: integration.iv, authTag: integration.authTag });
 }
 
-const SLACK_BOT_SCOPES = ["chat:write", "commands", "im:history", "im:write", "users:read", "users:read.email"].join(",");
+const SLACK_BOT_SCOPES = [
+  "chat:write",
+  "commands",
+  "im:history",
+  "im:write",
+  "users:read",
+  "users:read.email",
+  "channels:read",
+  "groups:read",
+].join(",");
 
 function redirectUri(): string {
   const port = process.env.PORT ? Number(process.env.PORT) : 4000;
