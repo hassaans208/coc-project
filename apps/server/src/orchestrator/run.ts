@@ -16,6 +16,7 @@ import { validateOutput } from "./outputGuard.js";
 import { createSubtasksForPlaybook, matchPlaybook, resumePlaybookSubtaskFromHuman } from "./playbooks.js";
 import { getQueue } from "./queue.js";
 import { getDefaultEmitter } from "./emitter.js";
+import { setStatus } from "./taskTransitions.js";
 
 interface TaskPayload {
   category: string;
@@ -145,7 +146,7 @@ export async function runClassifyHop(orgId: string, taskId: string): Promise<voi
       summary: classification.summary,
       approved: false,
     } satisfies TaskPayload;
-    task.status = "IN_PROGRESS";
+    setStatus(task, "IN_PROGRESS");
     await task.save();
     await emitter.taskUpdated(task);
     await createSubtasksForPlaybook(task, playbook, emitter);
@@ -156,7 +157,7 @@ export async function runClassifyHop(orgId: string, taskId: string): Promise<voi
     departments.find((d) => d.name.toLowerCase() === classification.department.toLowerCase()) ?? departments[0];
 
   if (!matchedDepartment) {
-    task.status = "REJECTED";
+    setStatus(task, "REJECTED");
     await task.save();
     await emitter.taskUpdated(task);
     await logEvent(orgId, task, "REJECTED", null, null, "No department exists to route this task", emitter);
@@ -169,7 +170,7 @@ export async function runClassifyHop(orgId: string, taskId: string): Promise<voi
   );
 
   if (!designation) {
-    task.status = "REJECTED";
+    setStatus(task, "REJECTED");
     await task.save();
     await emitter.taskUpdated(task);
     await logEvent(orgId, task, "REJECTED", null, null, `No designation in ${matchedDepartment.name} covers category "${classification.category}"`, emitter);
@@ -178,7 +179,7 @@ export async function runClassifyHop(orgId: string, taskId: string): Promise<voi
 
   const recruit = await findRecruitForDesignation(orgId, designation.id);
   if (!recruit) {
-    task.status = "REJECTED";
+    setStatus(task, "REJECTED");
     await task.save();
     await emitter.taskUpdated(task);
     await logEvent(orgId, task, "REJECTED", null, null, `No recruit fills designation "${designation.title}"`, emitter);
@@ -194,7 +195,7 @@ export async function runClassifyHop(orgId: string, taskId: string): Promise<voi
     approved: false,
   } satisfies TaskPayload;
   task.currentAssignee = recruit._id;
-  task.status = recruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS";
+  setStatus(task, recruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS");
   await task.save();
   await emitter.taskUpdated(task);
   await logEvent(orgId, task, "ROUTED", null, recruit._id.toString(), classification.summary, emitter);
@@ -217,7 +218,7 @@ async function escalateToTopOfChain(task: HydratedDocument<TaskDoc>, fromRecruit
   const top = getTopOfChain(actingDesignation, allDesignations);
   const topRecruit = await findRecruitForDesignation(orgId, top.id);
 
-  task.status = "ESCALATED";
+  setStatus(task, "ESCALATED");
   task.currentAssignee = topRecruit?._id ?? null;
   await task.save();
   await emitter.taskUpdated(task);
@@ -254,7 +255,7 @@ async function handleAsk(
     task.payload = { ...payload, awaitingQuestion: questionText };
   }
   task.currentAssignee = task.createdBy;
-  task.status = "AWAITING_HUMAN";
+  setStatus(task, "AWAITING_HUMAN");
   await task.save();
   await emitter.taskUpdated(task);
   await logEvent(orgId, task, "ASKED", recruit.id, task.createdBy.toString(), questionText, emitter);
@@ -376,7 +377,7 @@ export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter
       : outcome.action.reasoning;
 
     if (outcome.action.action === "decide") {
-      task.status = "DONE";
+      setStatus(task, "DONE");
       task.payload = { ...payload, output: outcome.action.output };
       await task.save();
       await emitter.taskUpdated(task);
@@ -392,7 +393,7 @@ export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter
 
     const targetRecruit = await findRecruitForDesignation(orgId, targetDesignation.id);
     if (!targetRecruit) {
-      task.status = "REJECTED";
+      setStatus(task, "REJECTED");
       await task.save();
       await emitter.taskUpdated(task);
       await logEvent(orgId, task, "REJECTED", recruit.id, null, `No recruit fills designation "${targetDesignation.title}"`, emitter);
@@ -402,7 +403,7 @@ export async function advanceAgentChain(task: HydratedDocument<TaskDoc>, emitter
     task.currentAssignee = targetRecruit._id;
     task.hops += 1;
     const action = outcome.action.action === "escalate" ? "ESCALATED" : "DELEGATED";
-    task.status = targetRecruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS";
+    setStatus(task, targetRecruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS");
     await task.save();
     await emitter.taskUpdated(task);
     await logEvent(orgId, task, action, recruit.id, targetRecruit._id.toString(), reasoning, emitter);
@@ -441,7 +442,7 @@ export async function resumeFromHuman(
   }
 
   if (decision.type === "REJECT") {
-    task.status = "REJECTED";
+    setStatus(task, "REJECTED");
     await task.save();
     await emitter.taskUpdated(task);
     await logEvent(orgId, task, "REJECTED", humanRecruit.id, null, decision.reasoning, emitter);
@@ -467,7 +468,7 @@ export async function resumeFromHuman(
     }
     task.description = `${task.description}\n\nQ: ${lastAsk.reasoning}\nA: ${decision.reasoning}`;
     task.currentAssignee = askingRecruit._id;
-    task.status = "IN_PROGRESS";
+    setStatus(task, "IN_PROGRESS");
     await task.save();
     await emitter.taskUpdated(task);
     await logEvent(orgId, task, "ANSWERED", humanRecruit.id, askingRecruit._id.toString(), decision.reasoning, emitter);
@@ -495,7 +496,7 @@ export async function resumeFromHuman(
       const escalatorRecruit = await Recruit.findOne({ _id: lastEscalation.from, orgId });
       if (escalatorRecruit) {
         task.currentAssignee = escalatorRecruit._id;
-        task.status = "IN_PROGRESS";
+        setStatus(task, "IN_PROGRESS");
         await task.save();
         await emitter.taskUpdated(task);
         await logEvent(orgId, task, "APPROVED", humanRecruit.id, escalatorRecruit._id.toString(), decision.reasoning, emitter);
@@ -507,7 +508,7 @@ export async function resumeFromHuman(
       }
     }
 
-    task.status = "DONE";
+    setStatus(task, "DONE");
     if (approvedPayload) task.payload = { ...approvedPayload, output: decision.reasoning };
     await task.save();
     await emitter.taskUpdated(task);
@@ -534,7 +535,7 @@ export async function resumeFromHuman(
 
   task.currentAssignee = targetRecruit._id;
   task.hops += 1;
-  task.status = targetRecruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS";
+  setStatus(task, targetRecruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS");
   await task.save();
   await emitter.taskUpdated(task);
   await logEvent(orgId, task, "DELEGATED", humanRecruit.id, targetRecruit._id.toString(), decision.reasoning, emitter);

@@ -12,6 +12,7 @@ import { getActiveContract } from "./roleContracts.js";
 import { callTool } from "./toolRegistry.js";
 import type { DesignationPlain, RecruitPlain } from "./types.js";
 import { getQueue } from "./queue.js";
+import { setStatus } from "./taskTransitions.js";
 
 /** A playbook step's own payload shape — distinct from a single task's TaskPayload (no category/budget/classification). */
 interface StepPayload {
@@ -130,7 +131,7 @@ async function dispatchPlaybookStep(
       ownerRecruit?.type === "HUMAN" ? ownerRecruit : await findFirstHumanApprover(orgId, step.ownerDesignation.toString(), allDesignations);
 
     if (!approver) {
-      subtask.status = "REJECTED";
+      setStatus(subtask, "REJECTED");
       await subtask.save();
       await emitter.taskUpdated(subtask);
       await logEvent(orgId, subtask, "REJECTED", null, null, "No human recruit exists to give final spend approval", emitter);
@@ -138,7 +139,7 @@ async function dispatchPlaybookStep(
     }
 
     subtask.currentAssignee = approver._id;
-    subtask.status = "AWAITING_HUMAN";
+    setStatus(subtask, "AWAITING_HUMAN");
     await subtask.save();
     await emitter.taskUpdated(subtask);
     await logEvent(
@@ -155,7 +156,7 @@ async function dispatchPlaybookStep(
 
   const recruit = await findRecruitForDesignation(orgId, step.ownerDesignation.toString());
   if (!recruit) {
-    subtask.status = "REJECTED";
+    setStatus(subtask, "REJECTED");
     await subtask.save();
     await emitter.taskUpdated(subtask);
     await logEvent(orgId, subtask, "REJECTED", null, null, "No recruit fills this step's owner designation", emitter);
@@ -163,7 +164,7 @@ async function dispatchPlaybookStep(
   }
 
   subtask.currentAssignee = recruit._id;
-  subtask.status = recruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS";
+  setStatus(subtask, recruit.type === "HUMAN" ? "AWAITING_HUMAN" : "IN_PROGRESS");
   await subtask.save();
   await emitter.taskUpdated(subtask);
   await logEvent(orgId, subtask, "ROUTED", null, recruit._id.toString(), step.deliverable, emitter);
@@ -215,7 +216,7 @@ export async function runPlaybookStepAgent(
     const payload = getStepPayload(subtask);
     subtask.payload = { ...payload, awaitingQuestion: action.question || action.reasoning };
     subtask.currentAssignee = subtask.createdBy;
-    subtask.status = "AWAITING_HUMAN";
+    setStatus(subtask, "AWAITING_HUMAN");
     await subtask.save();
     await emitter.taskUpdated(subtask);
     await logEvent(orgId, subtask, "ASKED", recruit.id, subtask.createdBy.toString(), action.question || action.reasoning, emitter);
@@ -254,7 +255,7 @@ export async function runPlaybookStepAgent(
       emitter
     );
     if (toolResult.blocked || !toolResult.ok) {
-      subtask.status = "REJECTED";
+      setStatus(subtask, "REJECTED");
       await subtask.save();
       await emitter.taskUpdated(subtask);
       await getQueue().enqueuePlaybookAdvance(orgId, subtask.parentTask!.toString());
@@ -264,7 +265,7 @@ export async function runPlaybookStepAgent(
   }
 
   subtask.payload = { ...getStepPayload(subtask), output };
-  subtask.status = "DONE";
+  setStatus(subtask, "DONE");
   await subtask.save();
   await emitter.taskUpdated(subtask);
   await logEvent(orgId, subtask, "DECIDED", recruit.id, null, action.reasoning, emitter);
@@ -289,7 +290,7 @@ async function completePlaybook(
     })
     .join("\n\n");
 
-  parentTask.status = "DONE";
+  setStatus(parentTask, "DONE");
   parentTask.payload = { ...(parentTask.payload as object | undefined), output: summary };
   await parentTask.save();
   await emitter.taskUpdated(parentTask);
@@ -319,7 +320,7 @@ export async function runPlaybookAdvance(orgId: string, parentTaskId: string): P
 
   if (subtasks.some((t) => t.status === "REJECTED")) {
     if (parentTask.status !== "REJECTED") {
-      parentTask.status = "REJECTED";
+      setStatus(parentTask, "REJECTED");
       await parentTask.save();
       await emitter.taskUpdated(parentTask);
       await logEvent(orgId, parentTask, "REJECTED", null, null, "A playbook step was rejected", emitter);
@@ -328,7 +329,9 @@ export async function runPlaybookAdvance(orgId: string, parentTaskId: string): P
   }
 
   if (subtasks.length > 0 && subtasks.every((t) => t.status === "DONE")) {
-    await completePlaybook(parentTask, subtasks, playbook, emitter);
+    if (parentTask.status !== "DONE") {
+      await completePlaybook(parentTask, subtasks, playbook, emitter);
+    }
     return;
   }
 
@@ -353,7 +356,7 @@ export async function runPlaybookAdvance(orgId: string, parentTaskId: string): P
 async function rejectPlaybookRun(orgId: string, parentTaskId: string, reasoning: string, emitter: OrchestratorEmitter): Promise<void> {
   const parentTask = await Task.findOne({ _id: parentTaskId, orgId });
   if (!parentTask) return;
-  parentTask.status = "REJECTED";
+  setStatus(parentTask, "REJECTED");
   await parentTask.save();
   await emitter.taskUpdated(parentTask);
   await logEvent(orgId, parentTask, "REJECTED", null, null, reasoning, emitter);
@@ -387,7 +390,7 @@ export async function resumePlaybookSubtaskFromHuman(
   const parentTaskId = subtask.parentTask!.toString();
 
   if (decision.type === "REJECT") {
-    subtask.status = "REJECTED";
+    setStatus(subtask, "REJECTED");
     await subtask.save();
     await emitter.taskUpdated(subtask);
     await logEvent(orgId, subtask, "REJECTED", humanRecruit.id, null, decision.reasoning, emitter);
@@ -407,7 +410,7 @@ export async function resumePlaybookSubtaskFromHuman(
     subtask.payload = { ...payload, awaitingQuestion: undefined };
     subtask.description = `${subtask.description}\n\nQ: ${lastAsk.reasoning}\nA: ${decision.reasoning}`;
     subtask.currentAssignee = askingRecruitDoc._id;
-    subtask.status = "IN_PROGRESS";
+    setStatus(subtask, "IN_PROGRESS");
     await subtask.save();
     await emitter.taskUpdated(subtask);
     await logEvent(orgId, subtask, "ANSWERED", humanRecruit.id, askingRecruitDoc._id.toString(), decision.reasoning, emitter);
@@ -417,7 +420,7 @@ export async function resumePlaybookSubtaskFromHuman(
   }
 
   if (decision.type === "APPROVE") {
-    subtask.status = "DONE";
+    setStatus(subtask, "DONE");
     subtask.payload = { ...getStepPayload(subtask), output: decision.reasoning };
     await subtask.save();
     await emitter.taskUpdated(subtask);
