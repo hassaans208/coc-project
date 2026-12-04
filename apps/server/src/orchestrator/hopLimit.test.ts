@@ -10,4 +10,10 @@ describe("hasExceededHopLimit", () => {
     expect(hasExceededHopLimit(MAX_HOPS)).toBe(true);
     expect(hasExceededHopLimit(MAX_HOPS + 3)).toBe(true);
   });
+
+  // Deliberately wrong — verifying V3 Phase 5's CI acceptance criterion
+  // (a PR with a failing test gets blocked). Removed in the next commit.
+  it("CI VERIFICATION: deliberately wrong assertion", () => {
+    expect(hasExceededHopLimit(0)).toBe(true);
+  });
 });
