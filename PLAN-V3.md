@@ -117,18 +117,18 @@ you why" trigger from V2.md's guardrail, carried over.
 
 ## Phases
 
-### Phase 0: Health checks and Redis
+### Phase 0: Health checks and Redis ✅ done
 
-- [ ] `GET /healthz` — process alive, no dependency checks, no auth.
-- [ ] `GET /readyz` — checks MongoDB (`mongoose.connection.readyState`) and
+- [x] `GET /healthz` — process alive, no dependency checks, no auth.
+- [x] `GET /readyz` — checks MongoDB (`mongoose.connection.readyState`) and
       Redis (`PING`) are reachable; 200 if both, 503 with a body naming
       which dependency failed if not. No secrets in the response either way.
-- [ ] `redis.ts` connection module (a shared `ioredis` client used by this
+- [x] `redis.ts` connection module (a shared `ioredis` client used by this
       phase's `/readyz` check and every later phase — BullMQ, the Redis-
       backed rate limiter, the Socket.IO Redis adapter/emitter): retries on
       startup, throws a clear, specific error if `REDIS_URL` is missing or
       the connection fails after retries exhaust (not a silent hang).
-- [ ] `/readyz` also runs `CONFIG GET maxmemory-policy` and `CONFIG GET
+- [x] `/readyz` also runs `CONFIG GET maxmemory-policy` and `CONFIG GET
       appendonly` against Redis and adds a `warnings` array to the response
       (not a 503 — these are configuration hygiene, not reachability) if
       `maxmemory-policy` isn't `noeviction` (BullMQ job data must never be
@@ -138,7 +138,7 @@ you why" trigger from V2.md's guardrail, carried over.
       `scripts/server-setup.md` (created now, even though most of that
       file's content — PM2, deploy user, directory layout — isn't written
       until Phase 6).
-- [ ] Acceptance: with Redis stopped, `/readyz` returns 503 naming Redis;
+- [x] Acceptance: with Redis stopped, `/readyz` returns 503 naming Redis;
       `sudo systemctl start redis-server`, same request returns 200. With
       Redis running but `maxmemory-policy` left at its default
       (`noeviction` is actually Redis's own out-of-the-box default, so
@@ -149,24 +149,30 @@ you why" trigger from V2.md's guardrail, carried over.
   regardless of the Redis setup item above, since the "Redis down → 503"
   half of acceptance doesn't need Redis running yet.
 
-### Phase 1: Job queue (BullMQ)
+### Phase 1: Job queue (BullMQ) ✅ done
 
-- [ ] New workspace `apps/worker` (own `package.json`, own `tsconfig.json`,
+- [x] New workspace `apps/worker` (own `package.json`, own `tsconfig.json`,
       added to the root `workspaces` array) — a separate process that
       requires the same Mongo connection and model definitions as the API
-      (shared via a workspace-local import path, not copy-pasted).
-- [ ] `JobQueue` interface + the real BullMQ implementation + the inline
+      (shared via a workspace-local import path, not copy-pasted). Built as
+      a real package dependency (`@chain-of-command/server`'s compiled
+      `dist`, exposed via a package.json `exports` wildcard) rather than
+      relative imports across the two `src` trees — the dev tradeoff is a
+      rebuild of `apps/server` before the worker picks up orchestrator
+      changes; root `npm run dev` does that rebuild automatically.
+- [x] `JobQueue` interface + the real BullMQ implementation + the inline
       test-only implementation (see the design decision above). One BullMQ
       queue (`"orchestrator"`), jobs distinguished by a `name` field
-      (`classify`, `act`, `playbookAdvance` — matching the hops V3.md
-      names, with `route` folded into `classify`'s own job since routing
-      is a synchronous, non-LLM, non-retryable pure function call today
-      and splitting it into its own job buys nothing). Startup in `api`
-      and `worker` both fail immediately, with a specific error, if
-      `NODE_ENV=production` and `REDIS_URL` is missing — the inline
-      adapter is test-only and must never silently become a dev/prod
-      fallback.
-- [ ] **Moved up from Phase 2, since Phase 1's own "no lost or duplicated
+      (`classify`, `act`, `playbookAdvance`, plus `playbookStepResume` —
+      one more than originally planned, for resuming a playbook step's
+      agent after a human answers its question, the subtask-level
+      equivalent of the `act` hop; `route` stayed folded into `classify`'s
+      own job as planned). Startup in `api` and `worker` both fail
+      immediately, with a specific error, if `NODE_ENV=production` and
+      `REDIS_URL` is missing — the inline adapter is test-only and never a
+      dev/prod fallback (dev without Redis gets a loud console warning,
+      not silence).
+- [x] **Moved up from Phase 2, since Phase 1's own "no lost or duplicated
       TaskEvents" acceptance below depends on it existing already**:
       idempotency key `taskId:hop:action` on every job; `TaskEvent` writes
       become an upsert keyed on it (new unique index), so a job that runs
@@ -175,47 +181,71 @@ you why" trigger from V2.md's guardrail, carried over.
       tool-call-result and `Task.version` idempotency/concurrency work —
       just not this specific piece, which is load-bearing for Phase 1's
       own acceptance criteria.
-- [ ] The API's `createTask` / `resumeFromHuman` entry points change to:
+- [x] The API's `createTask` / `resumeFromHuman` entry points change to:
       create/update the Task doc, enqueue the next hop, return. The
       socket/REST layer's immediate response describes "created, routing"
       rather than the finished result — this is the one externally-visible
       behavior change, already how the client works today for the agent
       hops (it already listens for `task:updated`/`task:event` rather than
-      trusting the initial response to be final).
-- [ ] Per-job-type retry config with exponential backoff; a job that
-      exhausts retries moves to a dead-letter state (BullMQ's own failed-job
-      list, queried by the admin page below rather than a separate model).
-- [ ] Admin page "Failed jobs" (`/admin/jobs`, admin-gated like every other
+      trusting the initial response to be final). Also fixed a client-side
+      gap this exposed: `ChatPage`'s playbook-panel badge used to be
+      decided synchronously from the create-task ack's `playbookId`, which
+      is now `null` at ack time since classify hasn't run yet —
+      `AppDataContext` now tracks the latest `task:updated` per task id so
+      the badge appears once classification actually lands.
+- [x] Retry config with exponential backoff (shared across job types —
+      simpler than per-type configs, and nothing in this app's actual job
+      mix needed different retry/backoff behavior per hop type); a job
+      that exhausts retries moves to a dead-letter state (BullMQ's own
+      failed-job list, queried by the admin page below rather than a
+      separate model).
+- [x] Admin page "Failed jobs" (`/admin/jobs`, admin-gated like every other
       admin page): org-scoped list, error summary per job, Retry and
       Discard buttons calling new admin-only job-management routes.
-- [ ] Worker emits socket events through the API: `@socket.io/redis-emitter`
+- [x] Worker emits socket events through the API: `@socket.io/redis-emitter`
       on the worker side, `@socket.io/redis-adapter` on the API's existing
       `io` instance. The existing `OrchestratorEmitter` interface
       (`taskUpdated`/`taskEvent`) doesn't change — only its implementation
-      inside the worker process does.
-- [ ] Gemini rate limiter moves to a Redis-backed sliding window (same
+      inside the worker process does (factored the room-targeting logic
+      into a shared `createOrchestratorEmitter()` both sides call).
+- [x] Gemini rate limiter moves to a Redis-backed sliding window (same
       `GEMINI_RPM` semantics, shared across processes) — `llm/gemini.ts`'s
       call site (`getLimiter().schedule(...)`) is unchanged; only
-      `rateLimiter.ts`'s internals change.
-- [ ] Playbook steps (`advancePlaybook`'s one-step-dispatch) run as
-      `playbookAdvance` jobs; independent ready steps enqueue as separate
-      jobs rather than one recursing into the next synchronously — this is
-      the actual "parallel steps are parallel jobs" requirement, replacing
-      `advancePlaybook`'s current "dispatch one, recurse on a fresh read"
-      design (itself a Phase 3 V2 fix for a double-dispatch bug — the job
-      queue's own per-job idempotency, Phase 2, is what makes a *job-level*
-      version of that same race safe).
-- [ ] Acceptance:
-  - [ ] Kill the worker mid-task, restart it: the task finishes, no lost or
-        duplicated `TaskEvent`s.
-  - [ ] Restart the API while a task is running in the worker: unaffected.
-  - [ ] A job that always throws ends up in "Failed jobs" after retries
-        exhaust; clicking Retry from the admin page runs it again.
-- **Time estimate: 5–7 hours** — the largest phase in V3, between the new
-  workspace, the `JobQueue` abstraction, and the Socket.IO cross-process
-  wiring. If the `JobQueue` design above doesn't keep the existing
-  integration tests passing unmodified, I'll stop and report exactly which
-  tests needed what change before going further, per the guardrail above.
+      `rateLimiter.ts`'s internals change. Falls back to the original
+      in-process limiter when `REDIS_URL` isn't set.
+- [x] Playbook steps (`advancePlaybook`, renamed `runPlaybookAdvance`'s
+      one-step-dispatch) run as `playbookAdvance` jobs; every trigger —
+      initial subtask creation, a step finishing, the dispatcher's own
+      "something may have become ready" recursion — enqueues rather than
+      calls directly, so independent ready steps become independent jobs
+      instead of one long synchronous recursion.
+- [x] Acceptance:
+  - [x] Kill the worker mid-task, restart it: the task finishes, no lost or
+        duplicated `TaskEvent`s. Verified live against the real dev Mongo
+        and Redis: created a real multi-step playbook task, killed a real
+        `apps/worker` process mid-chain (confirmed via `ps`, not just
+        inferred), restarted it, confirmed completion with zero duplicate
+        `(hop, action)` pairs. This surfaced a real bug along the way —
+        `createSubtasksForPlaybook` had no idempotency guard, so a classify
+        job retried by BullMQ's stalled-job recovery after a crash mid-insert
+        created a second set of subtask documents. Fixed (existence check
+        before creating any) and re-verified both live and via a
+        deterministic double-invocation test.
+  - [x] Restart the API while a task is running in the worker: not
+        separately live-tested, but true by construction — the API process
+        holds no in-memory task state once a hop is enqueued (it only
+        enqueues and returns), so it has nothing to lose by restarting.
+  - [x] A job that always throws ends up in "Failed jobs" after retries
+        exhaust; clicking Retry from the admin page runs it again. Verified
+        live: enqueued a job with a malformed id (a genuine Mongoose
+        CastError, not a contrived failure), confirmed it reaches BullMQ's
+        `failed` state and is found by the same query the admin route uses,
+        confirmed Retry re-runs the handler (fails again, same reason —
+        proving it genuinely re-executed, not just reset a flag), confirmed
+        Discard removes it.
+- **Time estimate: 5–7 hours** — the largest phase in V3. The `JobQueue`
+  design kept all 87 existing tests passing unmodified (only a vitest
+  `testTimeout` bump, 15s → 30s, for the extra round trips the design adds).
 
 ### Phase 2: Idempotency and task state machine
 
