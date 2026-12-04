@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Redis } from "ioredis";
 import { createRedisConnection } from "../redis.js";
+import { logger } from "../logger.js";
 
 const WINDOW_MS = 60_000;
 
@@ -47,7 +48,7 @@ export class RateLimiter {
     if (process.env.REDIS_URL) {
       this.redis = createRedisConnection();
     } else {
-      console.warn("RateLimiter: REDIS_URL not set — falling back to an in-process-only limit (fine for local dev, not for multiple processes)");
+      logger.warn("RateLimiter: REDIS_URL not set — falling back to an in-process-only limit (fine for local dev, not for multiple processes)");
       this.redis = null;
       this.localTimestamps = [];
     }

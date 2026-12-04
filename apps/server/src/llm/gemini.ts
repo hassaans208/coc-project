@@ -3,6 +3,7 @@ import { generateObject } from "ai";
 import { z } from "zod";
 import { RateLimiter } from "./rateLimiter.js";
 import type { ActInput, AgentAction, ClassifyInput, ClassifyResult, LlmProvider } from "./types.js";
+import { logger } from "../logger.js";
 
 const classifySchema = z.object({
   category: z.string(),
@@ -100,7 +101,7 @@ export const geminiProvider: LlmProvider = {
         })
       )
     );
-    console.log(`[llm] classify ${Date.now() - start}ms, queue=${getLimiter().queueLength}`);
+    logger.info({ durationMs: Date.now() - start, queueLength: getLimiter().queueLength }, "[llm] classify");
     return object;
   },
 
@@ -116,7 +117,7 @@ export const geminiProvider: LlmProvider = {
         })
       )
     );
-    console.log(`[llm] act ${Date.now() - start}ms, queue=${getLimiter().queueLength}`);
+    logger.info({ durationMs: Date.now() - start, queueLength: getLimiter().queueLength }, "[llm] act");
     return object;
   },
 };

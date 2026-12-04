@@ -1,4 +1,5 @@
 import { Redis } from "ioredis";
+import { logger } from "./logger.js";
 
 let client: Redis | null = null;
 
@@ -23,7 +24,7 @@ export function getRedis(): Redis {
     retryStrategy: (times) => Math.min(times * 200, 2000),
   });
   client.on("error", (err) => {
-    console.error("Redis: connection error:", err.message);
+    logger.error({ err: { message: err.message } }, "Redis connection error");
   });
 
   return client;

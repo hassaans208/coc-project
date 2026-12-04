@@ -1,4 +1,5 @@
 import type { CallbackWithoutResultAndOptionalError, MongooseDefaultQueryMiddleware, Query, Schema } from "mongoose";
+import { logger } from "../logger.js";
 
 /**
  * Commit 2 of 2 for the Phase 1 orgId rollout: STRICT mode. Warn mode (see
@@ -29,7 +30,7 @@ function handleViolation(modelName: string, detail: string): void {
   if (MODE === "strict") {
     throw new Error(message);
   }
-  console.warn(message);
+  logger.warn(message);
 }
 
 export function orgScopePlugin(schema: Schema, options: { modelName: string }): void {

@@ -20,6 +20,7 @@ import { roleContractsRouter } from "./routes/roleContracts.js";
 import { integrationsRouter } from "./routes/integrations.js";
 import { jobsRouter } from "./routes/jobs.js";
 import { startSlackBot, wrapEmitterWithSlack } from "./slack/bot.js";
+import { logger } from "./logger.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
@@ -35,13 +36,13 @@ async function main() {
     if (process.env.NODE_ENV === "production") {
       throw new Error("REDIS_URL is required when NODE_ENV=production");
     }
-    console.warn("REDIS_URL not set — falling back to the inline job queue (dev only; never valid in production)");
+    logger.warn("REDIS_URL not set — falling back to the inline job queue (dev only; never valid in production)");
   } else {
     setDefaultQueue(new BullMqJobQueue());
   }
 
   await connectDb();
-  console.log("MongoDB: connected");
+  logger.info("MongoDB: connected");
 
   const app = express();
   app.use(cors({ origin: CLIENT_ORIGIN }));
@@ -88,16 +89,16 @@ async function main() {
   app.use("/api/jobs", jobsRouter());
 
   app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    console.error("API error:", err.name, err.message);
+    logger.error({ err: { name: err.name, message: err.message } }, "API error");
     res.status(500).json({ error: "Internal server error" });
   });
 
   httpServer.listen(PORT, () => {
-    console.log(`Server listening on :${PORT}`);
+    logger.info({ port: PORT }, "Server listening");
   });
 }
 
 main().catch((err) => {
-  console.error("Server failed to start:", err.name ?? err.constructor.name);
+  logger.error({ err: { name: err.name ?? err.constructor.name, message: err.message } }, "Server failed to start");
   process.exit(1);
 });

@@ -12,7 +12,8 @@
     "@chain-of-command/server": "*",
     "@socket.io/redis-emitter": "^5.1.0",
     "bullmq": "^6.7.12",
-    "dotenv": "^16.4.7"
+    "dotenv": "^16.4.7",
+    "pino": "^10.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",

@@ -6,6 +6,7 @@ import { decryptSecret } from "../security/crypto.js";
 import { createTask, resumeFromHuman } from "../orchestrator/run.js";
 import type { OrchestratorEmitter } from "../orchestrator/emitter.js";
 import { findOrgIdForSlackTeam, slackInstallationStore } from "./installationStore.js";
+import { logger } from "../logger.js";
 
 const SLACK_COMMAND = process.env.SLACK_SLASH_COMMAND ?? "/chain";
 
@@ -42,7 +43,7 @@ export function getSlackBot(): App | null {
 export function startSlackBot(emitter: OrchestratorEmitter): App | null {
   const required = ["SLACK_APP_TOKEN", "SLACK_SIGNING_SECRET", "SLACK_CLIENT_ID", "SLACK_CLIENT_SECRET"];
   if (required.some((key) => !process.env[key])) {
-    console.log("Slack: not fully configured (SLACK_APP_TOKEN/SIGNING_SECRET/CLIENT_ID/CLIENT_SECRET) — bot not started");
+    logger.info("Slack: not fully configured (SLACK_APP_TOKEN/SIGNING_SECRET/CLIENT_ID/CLIENT_SECRET) — bot not started");
     return null;
   }
 
@@ -58,7 +59,7 @@ export function startSlackBot(emitter: OrchestratorEmitter): App | null {
   });
 
   app.error(async (error) => {
-    console.error("Slack: unhandled error in a listener", error);
+    logger.error({ err: error }, "Slack: unhandled error in a listener");
   });
 
   async function handleTaskRequest(orgId: string, slackUserId: string, botToken: string, text: string, say: (msg: string) => Promise<unknown>) {
@@ -122,8 +123,8 @@ export function startSlackBot(emitter: OrchestratorEmitter): App | null {
 
   app
     .start()
-    .then(() => console.log("Slack: connected (Socket Mode)"))
-    .catch((err) => console.error("Slack: failed to start", err));
+    .then(() => logger.info("Slack: connected (Socket Mode)"))
+    .catch((err) => logger.error({ err }, "Slack: failed to start"));
 
   botApp = app;
   return app;
@@ -170,7 +171,7 @@ async function notifySlackIfAwaitingHuman(task: HydratedDocument<TaskDoc>): Prom
     method: "POST",
     headers: { Authorization: `Bearer ${botToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ channel: openData.channel.id, ...body }),
-  }).catch((err) => console.error("Slack: failed to post DM", err));
+  }).catch((err) => logger.error({ err }, "Slack: failed to post DM"));
 }
 
 /** Wraps the existing socket emitter so a task reaching AWAITING_HUMAN also notifies Slack, without changing socket behavior. */
@@ -178,7 +179,7 @@ export function wrapEmitterWithSlack(base: OrchestratorEmitter): OrchestratorEmi
   return {
     async taskUpdated(task) {
       await base.taskUpdated(task);
-      await notifySlackIfAwaitingHuman(task).catch((err) => console.error("Slack notify failed:", err));
+      await notifySlackIfAwaitingHuman(task).catch((err) => logger.error({ err }, "Slack notify failed"));
     },
     async taskEvent(event) {
       await base.taskEvent(event);

@@ -11,6 +11,7 @@ import { createOrchestratorEmitter } from "@chain-of-command/server/sockets/orch
 import { runActHop, runClassifyHop } from "@chain-of-command/server/orchestrator/run";
 import { runPlaybookAdvance, runPlaybookStepResume } from "@chain-of-command/server/orchestrator/playbooks";
 import { sweepStuckTasks } from "@chain-of-command/server/orchestrator/stuckTaskSweeper";
+import { logger } from "@chain-of-command/server/logger";
 
 const STUCK_TASK_SWEEP_QUEUE = "stuck-task-sweep";
 const STUCK_TASK_SWEEP_INTERVAL_MS = 5 * 60_000;
@@ -27,7 +28,7 @@ async function main() {
   }
 
   await connectDb();
-  console.log("worker: MongoDB connected");
+  logger.info("worker: MongoDB connected");
 
   // Both the enqueue side (this call) and the job handlers' own "chain to
   // the next hop" calls inside run.ts/playbooks.ts go through the same
@@ -42,9 +43,9 @@ async function main() {
   setDefaultEmitter(createOrchestratorEmitter(new RedisEmitter(createRedisConnection())));
 
   const worker = createOrchestratorWorker({ runClassifyHop, runActHop, runPlaybookAdvance, runPlaybookStepResume });
-  worker.on("completed", (job) => console.log(`worker: job ${job.id} (${job.name}) completed`));
-  worker.on("failed", (job, err) => console.error(`worker: job ${job?.id} (${job?.name}) failed:`, err.message));
-  console.log("worker: listening for orchestrator jobs");
+  worker.on("completed", (job) => logger.info({ jobId: job.id, jobName: job.name }, "worker: job completed"));
+  worker.on("failed", (job, err) => logger.error({ jobId: job?.id, jobName: job?.name, err: { message: err.message } }, "worker: job failed"));
+  logger.info("worker: listening for orchestrator jobs");
 
   // Its own queue, not a job type on the per-task orchestrator queue — the
   // sweep isn't triggered by any task's lifecycle, it's a schedule.
@@ -59,14 +60,14 @@ async function main() {
     },
     { connection: createRedisConnection() }
   );
-  sweepWorker.on("failed", (job, err) => console.error(`worker: stuck-task sweep failed:`, err.message));
-  console.log(`worker: stuck-task sweep scheduled every ${STUCK_TASK_SWEEP_INTERVAL_MS / 60_000} minutes`);
+  sweepWorker.on("failed", (job, err) => logger.error({ err: { message: err.message } }, "worker: stuck-task sweep failed"));
+  logger.info({ intervalMinutes: STUCK_TASK_SWEEP_INTERVAL_MS / 60_000 }, "worker: stuck-task sweep scheduled");
 
   // Graceful drain: BullMQ's worker.close() waits for any active job to
   // finish before resolving, rather than killing it mid-hop — exactly what
   // PM2's reload needs for a zero-downtime-ish worker restart in Phase 6.
   const shutdown = async () => {
-    console.log("worker: shutting down, draining active job(s)…");
+    logger.info("worker: shutting down, draining active job(s)…");
     await Promise.all([worker.close(), sweepWorker.close(), sweepQueue.close()]);
     process.exit(0);
   };
@@ -75,6 +76,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("worker: failed to start:", err.name ?? err.constructor.name, err.message);
+  logger.error({ err: { name: err.name ?? err.constructor.name, message: err.message } }, "worker: failed to start");
   process.exit(1);
 });
