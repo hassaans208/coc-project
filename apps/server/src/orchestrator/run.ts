@@ -19,6 +19,7 @@ import { getDefaultEmitter } from "./emitter.js";
 import { setStatus } from "./taskTransitions.js";
 import { TaskConflictError } from "./errors.js";
 import { withSpan } from "../tracing.js";
+import { logger } from "../logger.js";
 
 interface TaskPayload {
   category: string;
@@ -111,6 +112,7 @@ export async function createTask(input: CreateTaskInput, emitter: OrchestratorEm
     });
     span.setAttribute("orgId", orgId);
     span.setAttribute("taskId", task._id.toString());
+    logger.info({ orgId, taskId: task._id.toString() }, "task created");
     await emitter.taskUpdated(task);
     await logEvent(orgId, task, "CREATED", null, null, "Task created", emitter);
     await getQueue().enqueueClassify(orgId, task._id.toString());

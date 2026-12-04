@@ -1,4 +1,5 @@
 import pino from "pino";
+import { trace } from "@opentelemetry/api";
 
 /**
  * Every path pino checks against each logged object, redacting secrets,
@@ -40,5 +41,15 @@ export const logger = pino({
   redact: {
     paths: REDACTED_PATHS,
     censor: "[REDACTED]",
+  },
+  // Every line gets traceId/spanId whenever one's active — this is what
+  // lets the same trace id show up in both the API's and worker's log
+  // lines for one task: createTask's root span (and each hop's own job
+  // span, extracted from the propagated context) is active for the whole
+  // duration of the work that logs these lines. A no-op (empty object,
+  // nothing added) when tracing itself is a no-op (no OTEL_EXPORTER_OTLP_ENDPOINT).
+  mixin() {
+    const spanContext = trace.getActiveSpan()?.spanContext();
+    return spanContext ? { traceId: spanContext.traceId, spanId: spanContext.spanId } : {};
   },
 });

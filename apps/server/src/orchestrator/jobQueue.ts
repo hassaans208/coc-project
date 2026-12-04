@@ -2,6 +2,7 @@ import { Queue, Worker, type ConnectionOptions, type Job } from "bullmq";
 import { context, propagation, trace, SpanStatusCode } from "@opentelemetry/api";
 import { createRedisConnection } from "../redis.js";
 import { tracer } from "../tracing.js";
+import { logger } from "../logger.js";
 
 /**
  * The abstraction that lets "enqueue the next hop" mean two different
@@ -155,7 +156,15 @@ export function createOrchestratorWorker(handlers: HopHandlers, connection: Conn
       const parentContext = propagation.extract(context.active(), job.data);
       const span = tracer.startSpan(`job.${job.name}`, { attributes: { "job.id": job.id ?? "", orgId: job.data.orgId, taskId: job.data.taskId } }, parentContext);
       try {
-        await context.with(trace.setSpan(parentContext, span), () => runHandlerForJob(handlers, job));
+        await context.with(trace.setSpan(parentContext, span), async () => {
+          // Logged inside the active span's context (unlike the BullMQ
+          // completed/failed event listeners in apps/worker, which fire
+          // after this callback returns and so run outside it) — this is
+          // the log line that actually carries the same trace id as the
+          // API's "task created" line for this task.
+          logger.info({ jobId: job.id, jobName: job.name, orgId: job.data.orgId, taskId: job.data.taskId }, "job started");
+          await runHandlerForJob(handlers, job);
+        });
       } catch (err) {
         span.recordException(err as Error);
         span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
