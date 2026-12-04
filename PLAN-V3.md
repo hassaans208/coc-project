@@ -371,31 +371,41 @@ you why" trigger from V2.md's guardrail, carried over.
         error handling.
 - **Time estimate: 4–5 hours.** 131/131 tests pass.
 
-### Phase 4: Data safety
+### Phase 4: Data safety ✅ done
 
-- [ ] `scripts/backup.sh`: `mongodump` to a dated, gzip-compressed file
+- [x] `scripts/backup.sh`: `mongodump` to a dated, gzip-compressed file
       under `BACKUP_DIR`, pruning anything older than N days (env-
-      configurable). Never echoes the connection string, even on error.
-- [ ] `scripts/restore.sh`: restores into a database name passed as an
+      configurable). Never echoes the connection string, even on error —
+      and never lets `mongodump`'s *own* output through either, since that
+      can contain it too.
+- [x] `scripts/restore.sh`: restores into a database name passed as an
       argument (never the live one by default — refuses to run without an
-      explicit name), asks for a typed confirmation before touching
-      anything.
-- [ ] `RUNBOOK.md`: backup, restore, health checks, reading logs, retrying
-      failed jobs (via the Phase 1 admin page), rolling back a deploy
-      (written now, fleshed out once Phase 6 exists).
-- [ ] Soft delete (`deletedAt: Date | null`) added to `Recruit`,
-      `RoleContract`, `Playbook` (V3.md's "workflows"), and — if a Business
-      Playbook/sections concept exists by then; none does yet in this
-      codebase, so this item may be a no-op until something matching that
-      description is built. `orgScopePlugin` extended to filter out
-      soft-deleted docs by default, with an explicit opt-in
-      (`{ includeDeleted: true }`-style query option) for anything that
-      needs to see them (the restore-verification step below, admin
-      recovery UI later).
-- [ ] Acceptance: back up a scratch database, soft- or hard-delete a
+      explicit name, and refuses outright if that name matches the live
+      database), asks for a typed confirmation (the target name itself)
+      before touching anything.
+- [x] `RUNBOOK.md`: backup, restore, health checks, reading logs (including
+      how to use the traceId from Phase 3 to follow one task across
+      api/worker), metrics, retrying failed jobs (via the Phase 1 admin
+      page), soft-deleted records. Rolling back a deploy left as a stub
+      until Phase 6 exists.
+- [x] Soft delete (`deletedAt: Date | null`) added to `Recruit`,
+      `RoleContract`, `Playbook` (V3.md's "workflows") — no Business
+      Playbook/sections concept exists yet in this codebase, so there was
+      nothing else to apply it to. `orgScopePlugin` extended with a
+      `softDelete` option: adds `deletedAt`, filters it out by default,
+      opts back in via `{ includeDeleted: true }` or a query that already
+      names `deletedAt` itself.
+- [x] Acceptance: back up a scratch database, soft- or hard-delete a
       recruit in it for real, restore into a *different* scratch database
-      name, confirm the recruit is present there.
-- **Time estimate: 3–4 hours.**
+      name, confirm the recruit is present there. Live-verified for real
+      against the actual Atlas cluster, using two genuinely separate
+      scratch database names (never the live "test" database) — caught and
+      fixed a real bug in the process: both scripts unconditionally
+      re-sourced `.env`, which clobbered an intentionally-exported
+      `MONGODB_URI` override before the fix, silently backing up the real
+      database instead of the intended scratch one.
+- **Time estimate: 3–4 hours.** 135/135 tests pass (4 new, in
+  `orgScopePlugin.test.ts`).
 
 ### Phase 5: CI (GitHub Actions)
 
