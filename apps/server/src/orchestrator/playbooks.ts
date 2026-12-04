@@ -36,6 +36,17 @@ export async function createSubtasksForPlaybook(
 ): Promise<void> {
   const orgId = parentTask.orgId;
 
+  // A retried classify job (the worker crashed after this ran once but
+  // before the job was acked) must not create a second set of subtasks —
+  // confirmed live: without this check, a worker killed mid-insert and
+  // restarted produces duplicate Task documents per step, since Task.create
+  // below has no idempotency key the way logEvent's TaskEvent upsert does.
+  const alreadyCreated = await Task.exists({ orgId, parentTask: parentTask._id });
+  if (alreadyCreated) {
+    await getQueue().enqueuePlaybookAdvance(orgId, parentTask._id.toString());
+    return;
+  }
+
   parentTask.playbookId = playbook._id;
   await parentTask.save();
   await emitter.taskUpdated(parentTask);

@@ -18,6 +18,7 @@ import { orgRouter } from "./routes/org.js";
 import { dashboardRouter } from "./routes/dashboard.js";
 import { roleContractsRouter } from "./routes/roleContracts.js";
 import { integrationsRouter } from "./routes/integrations.js";
+import { jobsRouter } from "./routes/jobs.js";
 import { startSlackBot, wrapEmitterWithSlack } from "./slack/bot.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -84,6 +85,7 @@ async function main() {
   app.use("/api/dashboard", dashboardRouter());
   app.use("/api/role-contracts", roleContractsRouter());
   app.use("/api/integrations", integrationsRouter());
+  app.use("/api/jobs", jobsRouter());
 
   app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     console.error("API error:", err.name, err.message);
