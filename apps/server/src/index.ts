@@ -6,6 +6,8 @@ import express from "express";
 import cors from "cors";
 import { createServer } from "node:http";
 import { connectDb } from "./db.js";
+import { getRedisConfigWarnings, pingRedis } from "./redis.js";
+import mongoose from "mongoose";
 import { createSocketServer } from "./sockets/index.js";
 import { tasksRouter } from "./routes/tasks.js";
 import { recruitsRouter } from "./routes/recruits.js";
@@ -33,6 +35,22 @@ async function main() {
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // Infra health checks — no auth, no secrets in the response either way.
+  app.get("/healthz", (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.get("/readyz", async (_req, res) => {
+    const mongoUp = mongoose.connection.readyState === 1;
+    const redisUp = await pingRedis();
+    if (!mongoUp || !redisUp) {
+      res.status(503).json({ ok: false, mongo: mongoUp, redis: redisUp });
+      return;
+    }
+    const warnings = await getRedisConfigWarnings();
+    res.json({ ok: true, mongo: true, redis: true, warnings });
   });
 
   const httpServer = createServer(app);
