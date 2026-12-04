@@ -5,6 +5,7 @@ import { RateLimiter } from "./rateLimiter.js";
 import type { ActInput, AgentAction, ClassifyInput, ClassifyResult, LlmProvider } from "./types.js";
 import { logger } from "../logger.js";
 import { withSpan } from "../tracing.js";
+import { recordLlmCall } from "../metrics.js";
 
 const classifySchema = z.object({
   category: z.string(),
@@ -93,36 +94,52 @@ export const geminiProvider: LlmProvider = {
   async classify(input: ClassifyInput): Promise<ClassifyResult> {
     return withSpan("llm.classify", async () => {
       const start = Date.now();
-      const { object } = await getLimiter().schedule(() =>
-        withRetry429(() =>
-          generateObject({
-            model: getModel(),
-            schema: classifySchema,
-            prompt: buildClassifyPrompt(input),
-            abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-          })
-        )
-      );
-      logger.info({ durationMs: Date.now() - start, queueLength: getLimiter().queueLength }, "[llm] classify");
-      return object;
+      let ok = true;
+      try {
+        const { object } = await getLimiter().schedule(() =>
+          withRetry429(() =>
+            generateObject({
+              model: getModel(),
+              schema: classifySchema,
+              prompt: buildClassifyPrompt(input),
+              abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+            })
+          )
+        );
+        return object;
+      } catch (err) {
+        ok = false;
+        throw err;
+      } finally {
+        recordLlmCall("google", "classify", (Date.now() - start) / 1000, ok);
+        logger.info({ durationMs: Date.now() - start, queueLength: getLimiter().queueLength, ok }, "[llm] classify");
+      }
     });
   },
 
   async act(input: ActInput): Promise<AgentAction> {
     return withSpan("llm.act", async () => {
       const start = Date.now();
-      const { object } = await getLimiter().schedule(() =>
-        withRetry429(() =>
-          generateObject({
-            model: getModel(),
-            schema: actSchema,
-            prompt: input.systemPrompt ?? buildActPrompt(input),
-            abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-          })
-        )
-      );
-      logger.info({ durationMs: Date.now() - start, queueLength: getLimiter().queueLength }, "[llm] act");
-      return object;
+      let ok = true;
+      try {
+        const { object } = await getLimiter().schedule(() =>
+          withRetry429(() =>
+            generateObject({
+              model: getModel(),
+              schema: actSchema,
+              prompt: input.systemPrompt ?? buildActPrompt(input),
+              abortSignal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+            })
+          )
+        );
+        return object;
+      } catch (err) {
+        ok = false;
+        throw err;
+      } finally {
+        recordLlmCall("google", "act", (Date.now() - start) / 1000, ok);
+        logger.info({ durationMs: Date.now() - start, queueLength: getLimiter().queueLength, ok }, "[llm] act");
+      }
     });
   },
 };

@@ -1,31 +1,6 @@
 import { Router } from "express";
-import { Queue } from "bullmq";
 import { linkRecruit, requireAdmin, requireApiAuth, requireOrg } from "../auth/middleware.js";
-import { ORCHESTRATOR_QUEUE_NAME } from "../orchestrator/jobQueue.js";
-import { createRedisConnection } from "../redis.js";
-
-interface JobData {
-  orgId: string;
-  taskId: string;
-}
-
-let introspectionQueue: Queue<JobData> | null | undefined;
-
-/**
- * A second Queue instance pointed at the same BullMQ queue the real
- * JobQueue producer/consumer use, purely for read/retry/discard — this is
- * the normal way to build an admin UI for BullMQ (e.g. Bull Board does the
- * same), not something that needs to go through the JobQueue abstraction
- * itself. `undefined` means "not checked yet", `null` means "no REDIS_URL,
- * there's no real queue to introspect" — memoized either way so a dev
- * process without Redis doesn't retry constructing a connection on every
- * request.
- */
-function getIntrospectionQueue(): Queue<JobData> | null {
-  if (introspectionQueue !== undefined) return introspectionQueue;
-  introspectionQueue = process.env.REDIS_URL ? new Queue<JobData>(ORCHESTRATOR_QUEUE_NAME, { connection: createRedisConnection() }) : null;
-  return introspectionQueue;
-}
+import { getIntrospectionQueue } from "../orchestrator/jobQueue.js";
 
 export function jobsRouter(): Router {
   const router = Router();

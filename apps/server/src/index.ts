@@ -19,6 +19,7 @@ import { integrationsRouter } from "./routes/integrations.js";
 import { jobsRouter } from "./routes/jobs.js";
 import { startSlackBot, wrapEmitterWithSlack } from "./slack/bot.js";
 import { logger } from "./logger.js";
+import { hasValidMetricsToken, METRICS_CONTENT_TYPE, metricsText } from "./metrics.js";
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 4000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN ?? "http://localhost:5173";
@@ -62,6 +63,19 @@ async function main() {
     }
     const warnings = await getRedisConfigWarnings();
     res.json({ ok: true, mongo: true, redis: true, warnings });
+  });
+
+  // Bearer-token-protected, not org-scoped — a system-level operational
+  // view, same reasoning as the stuck-task sweeper. 401 whenever the
+  // header doesn't match, including when METRICS_TOKEN itself isn't set:
+  // never silently expose this unauthenticated just because it wasn't configured.
+  app.get("/metrics", async (req, res) => {
+    if (!hasValidMetricsToken(req.headers.authorization)) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+    res.set("Content-Type", METRICS_CONTENT_TYPE);
+    res.send(await metricsText());
   });
 
   const httpServer = createServer(app);

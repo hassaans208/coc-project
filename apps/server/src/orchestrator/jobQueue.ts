@@ -187,3 +187,22 @@ export function getDefaultQueue(fallbackHandlers: () => HopHandlers): JobQueue {
   }
   return defaultQueue;
 }
+
+let introspectionQueue: Queue<JobData> | null | undefined;
+
+/**
+ * A second Queue instance pointed at the same BullMQ queue the real
+ * JobQueue producer/consumer use, purely for reading (the admin "Failed
+ * jobs" page, the /metrics endpoint's queue-depth/failed-job-count gauges)
+ * — the normal way to build tooling around a BullMQ queue (e.g. Bull Board
+ * does the same), not something that needs to go through the JobQueue
+ * abstraction itself. `undefined` means "not checked yet", `null` means
+ * "no REDIS_URL, there's no real queue to introspect" — memoized either
+ * way so a dev process without Redis doesn't retry constructing a
+ * connection on every request.
+ */
+export function getIntrospectionQueue(): Queue<JobData> | null {
+  if (introspectionQueue !== undefined) return introspectionQueue;
+  introspectionQueue = process.env.REDIS_URL ? new Queue<JobData>(ORCHESTRATOR_QUEUE_NAME, { connection: createRedisConnection() }) : null;
+  return introspectionQueue;
+}

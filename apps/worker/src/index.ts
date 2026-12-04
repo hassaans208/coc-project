@@ -1,4 +1,5 @@
 import "@chain-of-command/server/bootstrapWorker";
+import { createServer } from "node:http";
 import { Queue, Worker } from "bullmq";
 import { Emitter as RedisEmitter } from "@socket.io/redis-emitter";
 import { connectDb } from "@chain-of-command/server/db";
@@ -10,6 +11,9 @@ import { runActHop, runClassifyHop } from "@chain-of-command/server/orchestrator
 import { runPlaybookAdvance, runPlaybookStepResume } from "@chain-of-command/server/orchestrator/playbooks";
 import { sweepStuckTasks } from "@chain-of-command/server/orchestrator/stuckTaskSweeper";
 import { logger } from "@chain-of-command/server/logger";
+import { hasValidMetricsToken, METRICS_CONTENT_TYPE, metricsText, recordJobDuration } from "@chain-of-command/server/metrics";
+
+const METRICS_PORT = process.env.WORKER_METRICS_PORT ? Number(process.env.WORKER_METRICS_PORT) : 9091;
 
 const STUCK_TASK_SWEEP_QUEUE = "stuck-task-sweep";
 const STUCK_TASK_SWEEP_INTERVAL_MS = 5 * 60_000;
@@ -38,9 +42,31 @@ async function main() {
   setDefaultEmitter(createOrchestratorEmitter(new RedisEmitter(createRedisConnection())));
 
   const worker = createOrchestratorWorker({ runClassifyHop, runActHop, runPlaybookAdvance, runPlaybookStepResume });
-  worker.on("completed", (job) => logger.info({ jobId: job.id, jobName: job.name }, "worker: job completed"));
-  worker.on("failed", (job, err) => logger.error({ jobId: job?.id, jobName: job?.name, err: { message: err.message } }, "worker: job failed"));
+  worker.on("completed", (job) => {
+    logger.info({ jobId: job.id, jobName: job.name }, "worker: job completed");
+    if (job.processedOn && job.finishedOn) recordJobDuration(job.name, (job.finishedOn - job.processedOn) / 1000, "completed");
+  });
+  worker.on("failed", (job, err) => {
+    logger.error({ jobId: job?.id, jobName: job?.name, err: { message: err.message } }, "worker: job failed");
+    if (job?.processedOn && job.finishedOn) recordJobDuration(job.name, (job.finishedOn - job.processedOn) / 1000, "failed");
+  });
   logger.info("worker: listening for orchestrator jobs");
+
+  // A tiny dedicated HTTP server, not Express — this is the only route the
+  // worker serves, so a full framework dependency would buy nothing. Same
+  // bearer-token check and content type as the API's /metrics.
+  const metricsServer = createServer(async (req, res) => {
+    if (req.url !== "/metrics" || req.method !== "GET") {
+      res.writeHead(404).end();
+      return;
+    }
+    if (!hasValidMetricsToken(req.headers.authorization)) {
+      res.writeHead(401, { "Content-Type": "application/json" }).end(JSON.stringify({ error: "Unauthorized" }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": METRICS_CONTENT_TYPE }).end(await metricsText());
+  });
+  metricsServer.listen(METRICS_PORT, () => logger.info({ port: METRICS_PORT }, "worker: metrics server listening"));
 
   // Its own queue, not a job type on the per-task orchestrator queue — the
   // sweep isn't triggered by any task's lifecycle, it's a schedule.
@@ -63,7 +89,7 @@ async function main() {
   // PM2's reload needs for a zero-downtime-ish worker restart in Phase 6.
   const shutdown = async () => {
     logger.info("worker: shutting down, draining active job(s)…");
-    await Promise.all([worker.close(), sweepWorker.close(), sweepQueue.close()]);
+    await Promise.all([worker.close(), sweepWorker.close(), sweepQueue.close(), new Promise((resolve) => metricsServer.close(resolve))]);
     process.exit(0);
   };
   process.on("SIGTERM", shutdown);
