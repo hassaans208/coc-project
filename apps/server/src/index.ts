@@ -20,6 +20,7 @@ import { jobsRouter } from "./routes/jobs.js";
 import { startSlackBot, wrapEmitterWithSlack } from "./slack/bot.js";
 import { logger } from "./logger.js";
 import { hasValidMetricsToken, METRICS_CONTENT_TYPE, metricsText } from "./metrics.js";
+import { captureException } from "./sentry.js";
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 4000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN ?? "http://localhost:5173";
@@ -99,6 +100,7 @@ async function main() {
 
   app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     logger.error({ err: { name: err.name, message: err.message } }, "API error");
+    captureException(err);
     res.status(500).json({ error: "Internal server error" });
   });
 
@@ -109,5 +111,6 @@ async function main() {
 
 main().catch((err) => {
   logger.error({ err: { name: err.name ?? err.constructor.name, message: err.message } }, "Server failed to start");
+  captureException(err);
   process.exit(1);
 });

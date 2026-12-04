@@ -12,6 +12,7 @@ import { runPlaybookAdvance, runPlaybookStepResume } from "@chain-of-command/ser
 import { sweepStuckTasks } from "@chain-of-command/server/orchestrator/stuckTaskSweeper";
 import { logger } from "@chain-of-command/server/logger";
 import { hasValidMetricsToken, METRICS_CONTENT_TYPE, metricsText, recordJobDuration } from "@chain-of-command/server/metrics";
+import { captureException } from "@chain-of-command/server/sentry";
 
 const METRICS_PORT = process.env.WORKER_METRICS_PORT ? Number(process.env.WORKER_METRICS_PORT) : 9091;
 
@@ -49,6 +50,7 @@ async function main() {
   worker.on("failed", (job, err) => {
     logger.error({ jobId: job?.id, jobName: job?.name, err: { message: err.message } }, "worker: job failed");
     if (job?.processedOn && job.finishedOn) recordJobDuration(job.name, (job.finishedOn - job.processedOn) / 1000, "failed");
+    captureException(err);
   });
   logger.info("worker: listening for orchestrator jobs");
 
@@ -81,7 +83,10 @@ async function main() {
     },
     { connection: createRedisConnection() }
   );
-  sweepWorker.on("failed", (job, err) => logger.error({ err: { message: err.message } }, "worker: stuck-task sweep failed"));
+  sweepWorker.on("failed", (job, err) => {
+    logger.error({ err: { message: err.message } }, "worker: stuck-task sweep failed");
+    captureException(err);
+  });
   logger.info({ intervalMinutes: STUCK_TASK_SWEEP_INTERVAL_MS / 60_000 }, "worker: stuck-task sweep scheduled");
 
   // Graceful drain: BullMQ's worker.close() waits for any active job to
@@ -98,5 +103,6 @@ async function main() {
 
 main().catch((err) => {
   logger.error({ err: { name: err.name ?? err.constructor.name, message: err.message } }, "worker: failed to start");
+  captureException(err);
   process.exit(1);
 });

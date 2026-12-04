@@ -27,6 +27,7 @@
     "@opentelemetry/resources": "^3.1.2",
     "@opentelemetry/sdk-node": "^0.302.0",
     "@opentelemetry/semantic-conventions": "^1.45.0",
+    "@sentry/node": "^11.23.0",
     "@slack/bolt": "^5.1.0",
     "@socket.io/redis-adapter": "^8.3.0",
     "ai": "^4.0.33",
