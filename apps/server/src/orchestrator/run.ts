@@ -14,6 +14,8 @@ import { getActiveAuthorityByDesignation, getActiveContract } from "./roleContra
 import { compileSystemPrompt } from "./compileSystemPrompt.js";
 import { validateOutput } from "./outputGuard.js";
 import { createSubtasksForPlaybook, matchPlaybook, resumePlaybookSubtaskFromHuman } from "./playbooks.js";
+import { getQueue } from "./queue.js";
+import { getDefaultEmitter } from "./emitter.js";
 
 interface TaskPayload {
   category: string;
@@ -98,13 +100,37 @@ export async function createTask(input: CreateTaskInput, emitter: OrchestratorEm
   });
   await emitter.taskUpdated(task);
   await logEvent(orgId, task, "CREATED", null, null, "Task created", emitter);
+  await getQueue().enqueueClassify(orgId, task._id.toString());
+  // Re-fetch rather than returning the pre-classify `task` object: with the
+  // inline adapter (tests, dev without Redis) everything above has already
+  // run to completion by the time enqueueClassify resolves, so this reflects
+  // final state. With the real queue it resolves almost immediately — the
+  // caller gets back "created, routing" state and listens for task:updated
+  // for anything past that, same as it already does for agent hops.
+  return (await Task.findOne({ _id: task._id, orgId })) ?? task;
+}
+
+/**
+ * The classify hop: picks a playbook or routes to a designation, then either
+ * kicks off the playbook's subtasks or enqueues the first act hop. Runs as a
+ * queued job in production; the inline test/dev adapter calls it directly
+ * from createTask and awaits it, so createTask's own return still reflects
+ * fully-settled state in that case — same as before this was split out.
+ * Has no emitter parameter by design (see jobQueue.ts) — uses the
+ * process-level default emitter instead, since a real job has no
+ * request/socket to inherit one from.
+ */
+export async function runClassifyHop(orgId: string, taskId: string): Promise<void> {
+  const task = await Task.findOne({ _id: taskId, orgId });
+  if (!task) return;
+  const emitter = getDefaultEmitter();
 
   const departments = await Department.find({ orgId });
   const allDesignations = await loadAllDesignations(orgId);
   const categories = Array.from(new Set(allDesignations.flatMap((d) => d.authority.canDecide)));
 
   const classification = await getLlmProvider().classify({
-    rawText: `${input.title}\n${input.description}`,
+    rawText: `${task.title}\n${task.description}`,
     departments: departments.map((d) => d.name),
     categories,
   });
@@ -123,7 +149,7 @@ export async function createTask(input: CreateTaskInput, emitter: OrchestratorEm
     await task.save();
     await emitter.taskUpdated(task);
     await createSubtasksForPlaybook(task, playbook, emitter);
-    return task;
+    return;
   }
 
   const matchedDepartment =
@@ -134,7 +160,7 @@ export async function createTask(input: CreateTaskInput, emitter: OrchestratorEm
     await task.save();
     await emitter.taskUpdated(task);
     await logEvent(orgId, task, "REJECTED", null, null, "No department exists to route this task", emitter);
-    return task;
+    return;
   }
 
   const designation = routeToDesignation(
@@ -147,7 +173,7 @@ export async function createTask(input: CreateTaskInput, emitter: OrchestratorEm
     await task.save();
     await emitter.taskUpdated(task);
     await logEvent(orgId, task, "REJECTED", null, null, `No designation in ${matchedDepartment.name} covers category "${classification.category}"`, emitter);
-    return task;
+    return;
   }
 
   const recruit = await findRecruitForDesignation(orgId, designation.id);
@@ -156,7 +182,7 @@ export async function createTask(input: CreateTaskInput, emitter: OrchestratorEm
     await task.save();
     await emitter.taskUpdated(task);
     await logEvent(orgId, task, "REJECTED", null, null, `No recruit fills designation "${designation.title}"`, emitter);
-    return task;
+    return;
   }
 
   task.payload = {
@@ -174,10 +200,15 @@ export async function createTask(input: CreateTaskInput, emitter: OrchestratorEm
   await logEvent(orgId, task, "ROUTED", null, recruit._id.toString(), classification.summary, emitter);
 
   if (recruit.type === "AGENT") {
-    await advanceAgentChain(task, emitter);
+    await getQueue().enqueueActHop(orgId, task._id.toString());
   }
+}
 
-  return task;
+/** The act hop: re-fetches the task fresh (a prior crash may have left it mid-chain) and runs the agent decide/delegate/escalate loop. No emitter parameter — see runClassifyHop above. */
+export async function runActHop(orgId: string, taskId: string): Promise<void> {
+  const task = await Task.findOne({ _id: taskId, orgId });
+  if (!task) return;
+  await advanceAgentChain(task, getDefaultEmitter());
 }
 
 async function escalateToTopOfChain(task: HydratedDocument<TaskDoc>, fromRecruit: RecruitPlain, allDesignations: DesignationPlain[], emitter: OrchestratorEmitter) {
@@ -442,7 +473,8 @@ export async function resumeFromHuman(
     await logEvent(orgId, task, "ANSWERED", humanRecruit.id, askingRecruit._id.toString(), decision.reasoning, emitter);
 
     if (askingRecruit.type === "AGENT") {
-      await advanceAgentChain(task, emitter);
+      await getQueue().enqueueActHop(orgId, task._id.toString());
+      return (await Task.findOne({ _id: task._id, orgId })) ?? task;
     }
     return task;
   }
@@ -468,7 +500,8 @@ export async function resumeFromHuman(
         await emitter.taskUpdated(task);
         await logEvent(orgId, task, "APPROVED", humanRecruit.id, escalatorRecruit._id.toString(), decision.reasoning, emitter);
         if (escalatorRecruit.type === "AGENT") {
-          await advanceAgentChain(task, emitter);
+          await getQueue().enqueueActHop(orgId, task._id.toString());
+          return (await Task.findOne({ _id: task._id, orgId })) ?? task;
         }
         return task;
       }
@@ -507,7 +540,8 @@ export async function resumeFromHuman(
   await logEvent(orgId, task, "DELEGATED", humanRecruit.id, targetRecruit._id.toString(), decision.reasoning, emitter);
 
   if (targetRecruit.type === "AGENT") {
-    await advanceAgentChain(task, emitter);
+    await getQueue().enqueueActHop(orgId, task._id.toString());
+    return (await Task.findOne({ _id: task._id, orgId })) ?? task;
   }
 
   return task;

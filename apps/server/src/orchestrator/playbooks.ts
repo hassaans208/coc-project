@@ -5,12 +5,13 @@ import type { PlaybookDoc, PlaybookStepDoc } from "../models/Playbook.js";
 import type { TaskDoc } from "../models/Task.js";
 import { toPlainRecruit } from "./converters.js";
 import { compileSystemPrompt } from "./compileSystemPrompt.js";
-import { noopEmitter, type OrchestratorEmitter } from "./emitter.js";
+import { getDefaultEmitter, type OrchestratorEmitter } from "./emitter.js";
 import { findRecruitForDesignation, loadAllDesignations, logEvent } from "./run.js";
 import type { HumanDecisionInput } from "./run.js";
 import { getActiveContract } from "./roleContracts.js";
 import { callTool } from "./toolRegistry.js";
 import type { DesignationPlain, RecruitPlain } from "./types.js";
+import { getQueue } from "./queue.js";
 
 /** A playbook step's own payload shape — distinct from a single task's TaskPayload (no category/budget/classification). */
 interface StepPayload {
@@ -66,7 +67,7 @@ export async function createSubtasksForPlaybook(
   }
   await logEvent(orgId, parentTask, "CREATED", null, null, `Started playbook "${playbook.name}" with ${subtasks.length} steps`, emitter);
 
-  await advancePlaybook(orgId, parentTask._id.toString(), emitter);
+  await getQueue().enqueuePlaybookAdvance(orgId, parentTask._id.toString());
 }
 
 /** Walks up from a designation (inclusive) to the first one staffed by a human recruit — spend/approval steps always need a human, whatever an agent's authority. */
@@ -245,7 +246,7 @@ export async function runPlaybookStepAgent(
       subtask.status = "REJECTED";
       await subtask.save();
       await emitter.taskUpdated(subtask);
-      await advancePlaybook(orgId, subtask.parentTask!.toString(), emitter);
+      await getQueue().enqueuePlaybookAdvance(orgId, subtask.parentTask!.toString());
       return;
     }
     output = `${output}\n\n[linkedin_ads.launch]: ${toolResult.summary}`;
@@ -257,7 +258,7 @@ export async function runPlaybookStepAgent(
   await emitter.taskUpdated(subtask);
   await logEvent(orgId, subtask, "DECIDED", recruit.id, null, action.reasoning, emitter);
 
-  await advancePlaybook(orgId, subtask.parentTask!.toString(), emitter);
+  await getQueue().enqueuePlaybookAdvance(orgId, subtask.parentTask!.toString());
 }
 
 async function completePlaybook(
@@ -284,8 +285,17 @@ async function completePlaybook(
   await logEvent(orgId, parentTask, "DECIDED", null, null, `Playbook "${playbook.name}" completed`, emitter);
 }
 
-/** The dispatcher loop: re-run after every step completes to fan out whatever newly became unblocked. */
-export async function advancePlaybook(orgId: string, parentTaskId: string, emitter: OrchestratorEmitter = noopEmitter): Promise<void> {
+/**
+ * The dispatcher loop: re-run after every step completes to fan out whatever
+ * newly became unblocked. Runs as a queued "playbookAdvance" job in
+ * production — every trigger (initial subtask creation, a step finishing,
+ * this function's own "something may have become ready" recursion) enqueues
+ * rather than calls directly, so independent ready steps become independent
+ * jobs instead of one long synchronous recursion. No emitter parameter by
+ * design, same as runClassifyHop/runActHop — see jobQueue.ts.
+ */
+export async function runPlaybookAdvance(orgId: string, parentTaskId: string): Promise<void> {
+  const emitter = getDefaultEmitter();
   const parentTask = await Task.findOne({ _id: parentTaskId, orgId });
   if (!parentTask || !parentTask.playbookId) return;
 
@@ -313,7 +323,7 @@ export async function advancePlaybook(orgId: string, parentTaskId: string, emitt
 
   // Dispatch exactly one newly-ready step per call, then recurse on a fresh
   // DB read — not a loop over this snapshot. A dispatched agent step's own
-  // completion (runPlaybookStepAgent) already recurses into advancePlaybook,
+  // completion (runPlaybookStepAgent) already enqueued another runPlaybookAdvance,
   // which would race with a stale in-memory loop still iterating the list
   // fetched before that completion landed, double-dispatching steps that
   // just became ready. Recursing on a fresh read after each single dispatch
@@ -326,7 +336,7 @@ export async function advancePlaybook(orgId: string, parentTaskId: string, emitt
 
   const step = stepById.get(readySubtask.playbookStepId!)!;
   await dispatchPlaybookStep(parentTask, readySubtask, step, byStepId, emitter);
-  await advancePlaybook(orgId, parentTaskId, emitter);
+  await getQueue().enqueuePlaybookAdvance(orgId, parentTaskId);
 }
 
 async function rejectPlaybookRun(orgId: string, parentTaskId: string, reasoning: string, emitter: OrchestratorEmitter): Promise<void> {
@@ -336,6 +346,23 @@ async function rejectPlaybookRun(orgId: string, parentTaskId: string, reasoning:
   await parentTask.save();
   await emitter.taskUpdated(parentTask);
   await logEvent(orgId, parentTask, "REJECTED", null, null, reasoning, emitter);
+}
+
+/**
+ * Re-invokes a step's agent after a human answered its question — the
+ * subtask-level equivalent of runActHop. Runs as a queued
+ * "playbookStepResume" job in production rather than inside the request
+ * that submitted the answer, same reasoning as every other hop here.
+ */
+export async function runPlaybookStepResume(orgId: string, subtaskId: string): Promise<void> {
+  const subtask = await Task.findOne({ _id: subtaskId, orgId });
+  if (!subtask) return;
+  const recruit = await Recruit.findOne({ _id: subtask.currentAssignee, orgId });
+  if (!recruit) return;
+  const playbook = await Playbook.findOne({ _id: subtask.playbookId!, orgId });
+  const step = playbook?.steps.find((s) => s.id === subtask.playbookStepId);
+  if (!step) return;
+  await runPlaybookStepAgent(subtask, toPlainRecruit(recruit), step, getDefaultEmitter());
 }
 
 /** Resumes a playbook *step* (not a single task) after a human answers a question or approves/rejects a spend gate. */
@@ -374,10 +401,8 @@ export async function resumePlaybookSubtaskFromHuman(
     await emitter.taskUpdated(subtask);
     await logEvent(orgId, subtask, "ANSWERED", humanRecruit.id, askingRecruitDoc._id.toString(), decision.reasoning, emitter);
 
-    const playbook = await Playbook.findOne({ _id: subtask.playbookId!, orgId });
-    const step = playbook?.steps.find((s) => s.id === subtask.playbookStepId);
-    if (step) await runPlaybookStepAgent(subtask, toPlainRecruit(askingRecruitDoc), step, emitter);
-    return subtask;
+    await getQueue().enqueuePlaybookStepResume(orgId, subtask._id.toString());
+    return (await Task.findOne({ _id: subtask._id, orgId })) ?? subtask;
   }
 
   if (decision.type === "APPROVE") {
@@ -386,7 +411,7 @@ export async function resumePlaybookSubtaskFromHuman(
     await subtask.save();
     await emitter.taskUpdated(subtask);
     await logEvent(orgId, subtask, "APPROVED", humanRecruit.id, null, decision.reasoning, emitter);
-    await advancePlaybook(orgId, parentTaskId, emitter);
+    await getQueue().enqueuePlaybookAdvance(orgId, parentTaskId);
     return subtask;
   }
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAppData } from "../context/AppDataContext.tsx";
 import PlaybookPanel from "../components/PlaybookPanel.tsx";
 
@@ -6,6 +6,8 @@ interface LocalMessage {
   id: string;
   role: "user" | "system";
   text: string;
+  /** Set once we know this message's task exists — lets the playbookId watcher below find it even before playbookId itself is known. */
+  taskId?: string;
   playbookTaskId?: string;
 }
 
@@ -23,7 +25,7 @@ const ACTION_LABELS: Record<string, string> = {
 };
 
 export default function ChatPage() {
-  const { events, recruitName, createTask } = useAppData();
+  const { events, recruitName, createTask, taskUpdatesById } = useAppData();
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<LocalMessage[]>([]);
   const [sending, setSending] = useState(false);
@@ -46,11 +48,27 @@ export default function ChatPage() {
             ? "Task created — this matches a playbook, running it step by step…"
             : "Task created — routing through the chain of command…"
           : `Failed: ${result.error}`,
+        taskId: result.ok ? result.taskId : undefined,
         playbookTaskId: result.ok && result.playbookId ? result.taskId : undefined,
       },
     ]);
     setSending(false);
   };
+
+  // The create-task ack can arrive before classification has even run (it's
+  // a queued job, not inline) — playbookId is null at that point not because
+  // there isn't one, but because it isn't known yet. Once a task:updated
+  // event reveals it, retrofit the message that was waiting on this task.
+  useEffect(() => {
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (!m.taskId || m.playbookTaskId) return m;
+        const latest = taskUpdatesById.get(m.taskId);
+        if (!latest?.playbookId) return m;
+        return { ...m, text: "Task created — this matches a playbook, running it step by step…", playbookTaskId: m.taskId };
+      })
+    );
+  }, [taskUpdatesById]);
 
   return (
     <div className="flex h-[calc(100vh-49px)] flex-col">

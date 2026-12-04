@@ -29,6 +29,22 @@ export function getRedis(): Redis {
   return client;
 }
 
+/**
+ * A fresh, dedicated connection — for BullMQ (Queue/Worker) and anything
+ * else (the Socket.IO Redis adapter's pub/sub pair, the rate limiter) that
+ * shouldn't share a connection with getRedis()'s general-purpose client.
+ * `maxRetriesPerRequest: null` is BullMQ's own documented requirement
+ * (its blocking commands can't use ioredis's request-level retry limit);
+ * harmless for the other consumers too.
+ */
+export function createRedisConnection(): Redis {
+  const url = process.env.REDIS_URL;
+  if (!url) {
+    throw new Error("REDIS_URL is not set");
+  }
+  return new Redis(url, { maxRetriesPerRequest: null });
+}
+
 /** True only if Redis actually responds to a PING right now — never throws. */
 export async function pingRedis(): Promise<boolean> {
   try {

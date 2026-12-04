@@ -20,6 +20,7 @@ export interface TaskRecord {
   hops: number;
   payload?: { category?: string; estimatedBudget?: number; summary?: string; output?: string; awaitingQuestion?: string };
   parentTask?: string | null;
+  playbookId?: string | null;
   playbookStepId?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -41,6 +42,8 @@ interface AppDataValue {
   recruitName: (id: string | null | undefined) => string;
   events: TaskEventRecord[];
   myTasks: TaskRecord[];
+  /** Latest task:updated payload per task id — lets a UI that got an early, pre-routing ack (e.g. a queued classify job not having run yet) pick up fields like playbookId once they're known, without a full task-list refresh. */
+  taskUpdatesById: Map<string, TaskRecord>;
   refreshMyTasks: () => Promise<void>;
   createTask: (title: string, description: string) => Promise<{ ok: boolean; taskId?: string; playbookId?: string | null; error?: string }>;
   approve: (taskId: string, reasoning: string) => Promise<void>;
@@ -58,6 +61,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [recruits, setRecruits] = useState<Map<string, RecruitSummary>>(new Map());
   const [events, setEvents] = useState<TaskEventRecord[]>([]);
   const [myTasks, setMyTasks] = useState<TaskRecord[]>([]);
+  const [taskUpdatesById, setTaskUpdatesById] = useState<Map<string, TaskRecord>>(new Map());
   const tokenRef = useRef<() => Promise<string | null>>(async () => null);
 
   tokenRef.current = async () => getToken();
@@ -77,6 +81,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     setRecruits(new Map());
     setEvents([]);
     setMyTasks([]);
+    setTaskUpdatesById(new Map());
 
     (async () => {
       const token = await getToken();
@@ -88,7 +93,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       s.on("task:event", (event: TaskEventRecord) => {
         setEvents((prev) => [event, ...prev].slice(0, 200));
       });
-      s.on("task:updated", () => {
+      s.on("task:updated", (task: TaskRecord) => {
+        setTaskUpdatesById((prev) => new Map(prev).set(task._id, task));
         refreshMyTasks().catch(() => {});
       });
 
@@ -160,8 +166,21 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   };
 
   const value = useMemo<AppDataValue>(
-    () => ({ socket, recruits, recruitName, events, myTasks, refreshMyTasks, createTask, approve, reject, delegate, answerQuestion }),
-    [socket, recruits, events, myTasks]
+    () => ({
+      socket,
+      recruits,
+      recruitName,
+      events,
+      myTasks,
+      taskUpdatesById,
+      refreshMyTasks,
+      createTask,
+      approve,
+      reject,
+      delegate,
+      answerQuestion,
+    }),
+    [socket, recruits, events, myTasks, taskUpdatesById]
   );
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;

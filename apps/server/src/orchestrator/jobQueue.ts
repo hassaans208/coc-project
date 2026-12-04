@@ -1,34 +1,40 @@
+import { Queue, Worker, type ConnectionOptions, type Job } from "bullmq";
+import { createRedisConnection } from "../redis.js";
+
 /**
  * The abstraction that lets "enqueue the next hop" mean two different
  * things depending on who's running: a real BullMQ queue in `api`/`worker`
  * processes, or "call the handler directly, right now" in tests. This is
- * what keeps createTask/resumeFromHuman/advancePlaybook's existing callers
- * — including every current integration test, none of which pass a queue
- * argument — working completely unmodified: they get the inline adapter by
- * default (same pattern as `emitter: OrchestratorEmitter = noopEmitter`
- * already used throughout run.ts), which processes a hop synchronously
- * instead of deferring it to a worker process.
+ * what keeps createTask/resumeFromHuman/runPlaybookAdvance's existing
+ * callers — including every current integration test, none of which pass a
+ * queue argument — working completely unmodified: they get the inline
+ * adapter by default (same pattern as `emitter: OrchestratorEmitter =
+ * noopEmitter` already used throughout run.ts), which processes a hop
+ * synchronously instead of deferring it to a worker process.
  *
  * Deliberately has no emitter parameter: emitter is per-call-site context
  * (which socket/request originated this), queue is a process-level
- * concern. The inline adapter uses noopEmitter for its own continuation
- * calls — safe, since no current test asserts on emitter behavior across
- * a hop boundary, only on the resulting DB state. In production this
- * matters more directly: the worker process reconstructs its own
- * cross-process emitter when it picks up a job rather than inheriting one
- * from whichever API request originally enqueued it, which is correct —
- * an in-memory Socket.IO callback can't cross a process boundary anyway.
+ * concern. The inline adapter's handlers fall back to the process-level
+ * default emitter (see emitter.ts) for their own continuation calls — safe,
+ * since no current test asserts on emitter behavior across a hop boundary,
+ * only on the resulting DB state. In production this matters more
+ * directly: the worker process sets the default emitter to its own
+ * cross-process one at startup rather than inheriting one from whichever
+ * API request originally enqueued the job — an in-memory Socket.IO
+ * callback can't cross a process boundary anyway.
  */
 export interface JobQueue {
   enqueueClassify(orgId: string, taskId: string): Promise<void>;
   enqueueActHop(orgId: string, taskId: string): Promise<void>;
   enqueuePlaybookAdvance(orgId: string, taskId: string): Promise<void>;
+  enqueuePlaybookStepResume(orgId: string, subtaskId: string): Promise<void>;
 }
 
 export interface HopHandlers {
   runClassifyHop(orgId: string, taskId: string): Promise<void>;
   runActHop(orgId: string, taskId: string): Promise<void>;
   runPlaybookAdvance(orgId: string, taskId: string): Promise<void>;
+  runPlaybookStepResume(orgId: string, subtaskId: string): Promise<void>;
 }
 
 /** Test-only — see the module doc above. Never used in api/worker outside the test runner. */
@@ -46,6 +52,91 @@ export class InlineJobQueue implements JobQueue {
   async enqueuePlaybookAdvance(orgId: string, taskId: string): Promise<void> {
     await this.handlers.runPlaybookAdvance(orgId, taskId);
   }
+
+  async enqueuePlaybookStepResume(orgId: string, subtaskId: string): Promise<void> {
+    await this.handlers.runPlaybookStepResume(orgId, subtaskId);
+  }
+}
+
+export const ORCHESTRATOR_QUEUE_NAME = "orchestrator";
+
+type JobName = "classify" | "act" | "playbookAdvance" | "playbookStepResume";
+
+interface JobData {
+  orgId: string;
+  taskId: string;
+}
+
+const DEFAULT_JOB_OPTIONS = {
+  attempts: 5,
+  backoff: { type: "exponential" as const, delay: 2000 },
+  removeOnComplete: { age: 24 * 60 * 60, count: 1000 },
+  // Failed jobs are left for the "Failed jobs" admin page (Retry/Discard) —
+  // never auto-removed.
+  removeOnFail: false,
+};
+
+/**
+ * Real, Redis-backed queue — used by the `api` process to enqueue, by the
+ * `worker` process (via createOrchestratorWorker below) to consume. One
+ * BullMQ queue for all orchestrator work, jobs distinguished by name; a
+ * separate queue per hop type would buy nothing today since they all share
+ * the same retry/concurrency needs and the admin page wants one failed-jobs
+ * list, not four.
+ */
+export class BullMqJobQueue implements JobQueue {
+  private readonly queue: Queue<JobData, void, JobName>;
+
+  constructor(connection: ConnectionOptions = createRedisConnection()) {
+    this.queue = new Queue<JobData, void, JobName>(ORCHESTRATOR_QUEUE_NAME, { connection });
+  }
+
+  async enqueueClassify(orgId: string, taskId: string): Promise<void> {
+    await this.queue.add("classify", { orgId, taskId }, DEFAULT_JOB_OPTIONS);
+  }
+
+  async enqueueActHop(orgId: string, taskId: string): Promise<void> {
+    await this.queue.add("act", { orgId, taskId }, DEFAULT_JOB_OPTIONS);
+  }
+
+  async enqueuePlaybookAdvance(orgId: string, taskId: string): Promise<void> {
+    await this.queue.add("playbookAdvance", { orgId, taskId }, DEFAULT_JOB_OPTIONS);
+  }
+
+  async enqueuePlaybookStepResume(orgId: string, subtaskId: string): Promise<void> {
+    await this.queue.add("playbookStepResume", { orgId, taskId: subtaskId }, DEFAULT_JOB_OPTIONS);
+  }
+
+  async close(): Promise<void> {
+    await this.queue.close();
+  }
+}
+
+/**
+ * The worker process's consumer side — pulls jobs off the same queue
+ * BullMqJobQueue adds to and dispatches by name to the matching handler.
+ * Concurrency of 5: these are I/O-bound (LLM calls, Mongo), not CPU-bound,
+ * so running several at once is safe — each job only ever touches the one
+ * task/subtask its data names.
+ */
+export function createOrchestratorWorker(handlers: HopHandlers, connection: ConnectionOptions = createRedisConnection()): Worker<JobData, void, JobName> {
+  return new Worker<JobData, void, JobName>(
+    ORCHESTRATOR_QUEUE_NAME,
+    async (job: Job<JobData, void, JobName>) => {
+      const { orgId, taskId } = job.data;
+      switch (job.name) {
+        case "classify":
+          return handlers.runClassifyHop(orgId, taskId);
+        case "act":
+          return handlers.runActHop(orgId, taskId);
+        case "playbookAdvance":
+          return handlers.runPlaybookAdvance(orgId, taskId);
+        case "playbookStepResume":
+          return handlers.runPlaybookStepResume(orgId, taskId);
+      }
+    },
+    { connection, concurrency: 5 }
+  );
 }
 
 let defaultQueue: JobQueue | null = null;
