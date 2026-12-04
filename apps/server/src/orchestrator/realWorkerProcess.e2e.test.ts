@@ -47,10 +47,18 @@ describe.skipIf(!process.env.RUN_E2E_WORKER_TEST)("real BullMQ + a real apps/wor
     await seedOrgDefaults(ORG, CMO_EMAIL);
 
     const workerDir = path.resolve(__dirname, "../../../worker");
+    // detached: true so this gets its own process group — `npx tsx` nests
+    // at least one more process underneath (tsx's own preflight/loader
+    // child), and workerProcess.kill() below only ever signals the single
+    // direct child, leaving the real node process (holding the metrics
+    // port) running forever. Confirmed live: a leftover process from an
+    // earlier run of exactly this test held port 9091, crashing every
+    // subsequent spawn with EADDRINUSE until found and killed by hand.
     workerProcess = spawn("npx", ["tsx", "src/index.ts"], {
       cwd: workerDir,
       env: { ...process.env, LLM_MODE: "mock" },
       stdio: "pipe",
+      detached: true,
     });
     // Captured only to enrich the error if the worker never comes up —
     // not printed unconditionally, so a passing run stays quiet.
@@ -65,7 +73,15 @@ describe.skipIf(!process.env.RUN_E2E_WORKER_TEST)("real BullMQ + a real apps/wor
   }, 40_000);
 
   afterAll(async () => {
-    workerProcess?.kill("SIGTERM");
+    // Negative pid = signal the whole process group (see the `detached:
+    // true` comment above) — not just the one direct child.
+    if (workerProcess?.pid) {
+      try {
+        process.kill(-workerProcess.pid, "SIGTERM");
+      } catch {
+        // Already gone.
+      }
+    }
     const { Department, Designation, Recruit, Task, TaskEvent } = await import("../models/index.js");
     await Promise.all([
       Department.deleteMany({ orgId: ORG }),
@@ -96,7 +112,12 @@ describe.skipIf(!process.env.RUN_E2E_WORKER_TEST)("real BullMQ + a real apps/wor
     // enqueues) — the actual classify+act hops run in workerProcess, a
     // genuinely separate OS process, so this has to poll rather than
     // assert on the immediate return value.
-    const finalStatus = await waitForTaskStatus(task._id.toString(), ORG, ["DONE", "REJECTED", "AWAITING_HUMAN"], 20_000);
+    let finalStatus: string;
+    try {
+      finalStatus = await waitForTaskStatus(task._id.toString(), ORG, ["DONE", "REJECTED", "AWAITING_HUMAN"], 20_000);
+    } catch (err) {
+      throw new Error(`${(err as Error).message}\n\n--- worker process output ---\n${workerLog}`);
+    }
     expect(finalStatus).toBe("DONE");
 
     const finalTask = await Task.findOne({ _id: task._id, orgId: ORG });
