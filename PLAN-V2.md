@@ -537,20 +537,49 @@ after each, same cadence as the phase boundaries so far.
       ask-and-resume path, and a human rejection stopping the whole run).
 - **Actual time: ~3.5 hours**, in line with the estimate.
 
-## Phase 4 — Tools and approval gates
+## Phase 4 — Tools and approval gates ✅ done
 
-- [ ] Code-defined `Tool` registry (not DB): `llm.generate`, `slack.post`,
-      `linkedin_ads.launch` (handoff mode now, `api` mode throws "not
-      connected")
-- [ ] Hard rule: `publish`/`spend` tools always require a recorded human
-      approval on the task, regardless of the acting role's own authority
-      — this is a new, separate check from the existing budget/category
-      authority check, not a replacement for it
-- [ ] TaskEvent per tool call (tool id, input/result summaries, never
-      secrets)
-- [ ] Tests: spend blocked without approval, allowed after; campaign
-      playbook ends in a handoff package
-- **Time estimate: 2–3 hours.**
+- [x] Code-defined `Tool` registry (`orchestrator/toolRegistry.ts`, not DB):
+      `llm.generate` (none), `slack.post` (publish — stub pending Phase
+      5's real per-org Slack connection), `linkedin_ads.launch` (spend —
+      handoff mode produces a launch package now; an `api` mode exists as
+      a stub that throws "LinkedIn API not connected").
+- [x] Hard rule, `callTool()`: the role's own `allowedTools` list (reusing
+      Phase 2b's `isToolAllowed`) is checked first, then — no exceptions,
+      regardless of the acting role's own authority — a `publish`/`spend`
+      tool additionally requires the task to already be approved. A
+      blocked call never reaches the tool's handler. This is a genuinely
+      separate check from the existing budget/category authority check in
+      `validateAgentAction`, not a replacement for it.
+- [x] TaskEvent per tool call (`BLOCKED` if refused, `DECIDED` if it ran;
+      tool id + a secrets-free summary — never raw inputs/credentials).
+      Wired into the playbook's "launch" step: after the Ads Specialist
+      produces its package, it's passed through `linkedin_ads.launch`
+      with the gate checking the sibling "approval" step's *actual*
+      completion status (not a hardcoded `true`) — the dependency graph
+      already guarantees approval happens first, but the gate enforces
+      it independently rather than trusting that structure.
+- [x] Tests: 6 new unit tests for `callTool` directly — allowedTools
+      block, unknown tool id, spend/publish refused without approval and
+      allowed after, a none-side-effect tool needing no approval. This is
+      the right level for "spend blocked without approval, allowed
+      after": it's a code-level gate, and the playbook's own dependency
+      graph means that path can't actually be exercised end-to-end
+      in-product (launch only ever dispatches after approval is DONE).
+      83/83 tests pass.
+- [x] Verified live against real Gemini, same freshly-seeded org as Phase
+      3 (its Ads Specialist contract edited to v2 via the Phase 2c admin
+      editor to add `linkedin_ads.launch` to `allowedTools` — a real use
+      of that feature, not just a seed-time default): the campaign
+      playbook ran end to end again, the launch step's final payload
+      included `[linkedin_ads.launch]: Produced a handoff launch package
+      for manual setup in LinkedIn Campaign Manager` appended after the
+      Ads Specialist's own package narrative, and the task's event log
+      shows a `DECIDED` TaskEvent with that exact tool-id-prefixed,
+      secrets-free summary — confirmed via the API, not just the UI.
+- **Actual time: ~1.5 hours**, under estimate — most of the hard chain-
+  of-command plumbing (approval gating, dependency ordering) was already
+  built in Phase 3; this phase was mostly the registry and one call site.
 
 ## Phase 5 — Slack integration
 
