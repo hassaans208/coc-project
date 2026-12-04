@@ -1,0 +1,356 @@
+# Chain of Command — V3 Plan (reliability foundation)
+
+Builds on V1 and V2 (`PLAN.md`, `PLAN-V2.md`), both complete and live-verified.
+V3 does not change what the orchestrator decides — the hybrid classify→route→act
+pipeline, role contracts, playbooks, tool gates and approval rules are all
+unchanged. It changes **where and when** a step runs: out of the request path,
+onto a durable, retryable job queue, with idempotency, observability, backups,
+and automated test/deploy.
+
+---
+
+## Waiting on Hassaan
+
+These block the phase listed next to them. Nothing blocks starting Phase 0.
+
+- **Redis running locally, now (blocks Phase 1).** The binary is already
+  installed (`/usr/bin/redis-server`) but the service isn't running and
+  `REDIS_URL` isn't in `.env`. `sudo systemctl enable --now redis-server`,
+  then add `REDIS_URL=redis://127.0.0.1:6379` to `.env`. Phase 0's `/readyz`
+  check can be verified without this (it'll correctly report Redis down);
+  Phase 1 (the job queue) can't start without it.
+- **A GitHub repository (blocks Phase 5).** `git remote -v` is currently
+  empty — this repo has no remote at all. CI needs the repo hosted on
+  GitHub. Create one and push `master` before Phase 5.
+- **A production server reachable by SSH, plus GitHub Secrets/Variables
+  (blocks Phase 6 only).** Not needed until Phase 6. When ready: the deploy
+  key generation commands and the exact Secrets/Variables to set are in
+  V3.md's appendix — I'll ask again when Phase 5 is done rather than before,
+  since the server details (IP, deploy user, path) aren't needed any earlier.
+- **Optional, any time, no phase blocks on these**: `OTEL_EXPORTER_OTLP_ENDPOINT`,
+  `SENTRY_DSN` / `VITE_SENTRY_DSN`, `METRICS_TOKEN` for Phase 3. Every one of
+  these is designed to be a no-op when unset, per V3.md's own constraint —
+  Phase 3 will build and test that no-op path first.
+
+---
+
+## Conflicts between V3 and the current codebase
+
+Grepped against the actual source, same as PLAN-V2.md did for V2.
+
+- **Everything runs inside the request.** `createTask`, `advanceAgentChain`,
+  `resumeFromHuman`, and `advancePlaybook` (all in `orchestrator/run.ts` /
+  `orchestrator/playbooks.ts`) call each other synchronously and recursively
+  — a single `socket.emit("task:create", ...)` or `POST /api/tasks/:id/approve`
+  can walk an entire multi-hop chain, including every LLM call, before the
+  handler returns. This is the central thing Phase 1 changes.
+- **Socket emission is single-process.** `sockets/index.ts`'s `emitter` calls
+  `io.to(...).emit(...)` directly against one in-memory Socket.IO server.
+  Splitting into `api`+`worker` processes needs the worker to emit through
+  the API (`@socket.io/redis-emitter` on the worker, Redis adapter on the
+  API) rather than owning its own `io` instance.
+- **The Gemini rate limiter is an in-process singleton.** `llm/rateLimiter.ts`
+  is a module-level `let limiter` sliding-window queue — correct for one
+  process, meaningless across an `api` + multiple `worker` processes all
+  calling Gemini. Needs a Redis-backed version honoring the same `GEMINI_RPM`.
+- **No idempotency anywhere.** `logEvent()` unconditionally does
+  `TaskEvent.create(...)` — running the same job twice (a retry after a
+  worker crash mid-job) would double-log. No tool-call result is stored
+  before returning, so a spend-tool retry would call `linkedin_ads.launch`
+  twice. Phase 2's idempotency-key upserts are new, not a refactor of
+  something existing.
+- **No formal state machine.** `task.status = "..."` is set inline, ad hoc,
+  across ~15 call sites in `run.ts`/`playbooks.ts`. There's no table of
+  allowed transitions and nothing rejects an invalid one today (e.g.
+  nothing currently stops a second `resumeFromHuman` call on an
+  already-`DONE` task from silently overwriting it). Phase 2's state
+  machine is additive validation, not a behavior change for any currently-
+  valid transition.
+- **No optimistic concurrency.** `Task` has no `version` field; two
+  concurrent `approve` calls today would both succeed and the second
+  write wins silently. This is the two-approvers-click-at-once race V3
+  Phase 2 explicitly tests for.
+- **No soft delete.** No model has `deletedAt`; `orgScopePlugin` has
+  nothing to hide. Additive to the plugin, not a rewrite of it.
+- **Logging is `console.log`/`console.error`, unstructured, no request/job/
+  trace correlation.** Direct replacement with `pino`, not a redesign of
+  what gets logged.
+- **No tracing, no metrics, no Sentry** — greenfield for Phase 3, nothing
+  to conflict with.
+- **No CI, no `.github/` directory, no `.nvmrc`.** Greenfield for Phase 5.
+- **No PM2, no `ecosystem.config.cjs`.** Dev runs `tsx watch` (server) and
+  Vite's dev server (client) via `concurrently`; there is no production
+  build/serve path today — `index.ts` never serves the client's built
+  assets. Phase 6 needs the API to serve the built client same-origin in
+  production, which is new, gated so it doesn't touch the dev flow (Vite
+  keeps serving the client directly in dev, as now).
+- **CORS is hardcoded for a cross-origin dev setup** (`cors({ origin:
+  CLIENT_ORIGIN })`). Production is same-origin per V3's own constraint, so
+  this needs to become conditional rather than ripped out — dev still needs
+  it exactly as-is.
+
+### The real risk this creates for the "don't touch the 31 tests" guardrail
+
+Decomposing the synchronous call chain into jobs is a change to *control
+flow*, not just *which function calls which* — every existing integration
+test (`askAndOutputGuard`, `multiTenant`, `playbook`) calls `createTask()` or
+`resumeFromHuman()` and asserts on the *final* state synchronously, in the
+same tick. Under a real queue, those calls would return almost immediately
+with the task still `PENDING`, and the test would need to either poll or
+manually drain a queue.
+
+**Design decision to avoid rewriting those tests**: introduce a thin
+`JobQueue` interface with two implementations — a real BullMQ-backed one for
+`api`/`worker` processes, and a synchronous "run inline, right now" adapter
+used in tests (and dev, if Redis isn't configured — though Redis is required
+in Phase 1's actual acceptance criteria, so this is a test-only fallback,
+not a supported dev mode). `createTask()` and `resumeFromHuman()` keep their
+current signatures and keep returning the finished-or-paused task; the only
+thing that changes under the hood is whether "enqueue the next hop" means
+"call it directly" (tests, via the inline adapter) or "push a BullMQ job and
+return" (real processes). The pure step functions (`classify`, `route`,
+`act`, `validateAgentAction`, `advancePlaybook`'s one-step-dispatch) are
+untouched either way. If this design doesn't hold up once I'm actually
+inside Phase 1 — i.e. if the existing tests need real edits, not just a
+different `JobQueue` wired in at setup — that's exactly the "stop and tell
+you why" trigger from V2.md's guardrail, carried over.
+
+---
+
+## Phases
+
+### Phase 0: Health checks and Redis
+
+- [ ] `GET /healthz` — process alive, no dependency checks, no auth.
+- [ ] `GET /readyz` — checks MongoDB (`mongoose.connection.readyState`) and
+      Redis (`PING`) are reachable; 200 if both, 503 with a body naming
+      which dependency failed if not. No secrets in the response either way.
+- [ ] `redis.ts` connection module (a shared `ioredis` client used by this
+      phase's `/readyz` check and every later phase — BullMQ, the Redis-
+      backed rate limiter, the Socket.IO Redis adapter/emitter): retries on
+      startup, throws a clear, specific error if `REDIS_URL` is missing or
+      the connection fails after retries exhaust (not a silent hang).
+- [ ] Acceptance: with Redis stopped, `/readyz` returns 503 naming Redis;
+      `sudo systemctl start redis-server`, same request returns 200.
+- **Time estimate: 30–45 minutes.** Small and self-contained; starting here
+  regardless of the Redis setup item above, since the "Redis down → 503"
+  half of acceptance doesn't need Redis running yet.
+
+### Phase 1: Job queue (BullMQ)
+
+- [ ] New workspace `apps/worker` (own `package.json`, own `tsconfig.json`,
+      added to the root `workspaces` array) — a separate process that
+      requires the same Mongo connection and model definitions as the API
+      (shared via a workspace-local import path, not copy-pasted).
+- [ ] `JobQueue` interface + the real BullMQ implementation + the inline
+      test/dev-fallback implementation (see the design decision above).
+      One BullMQ queue (`"orchestrator"`), jobs distinguished by a `name`
+      field (`classify`, `act`, `playbookAdvance` — matching the hops
+      V3.md names, with `route` folded into `classify`'s own job since
+      routing is a synchronous, non-LLM, non-retryable pure function call
+      today and splitting it into its own job buys nothing).
+- [ ] The API's `createTask` / `resumeFromHuman` entry points change to:
+      create/update the Task doc, enqueue the next hop, return. The
+      socket/REST layer's immediate response describes "created, routing"
+      rather than the finished result — this is the one externally-visible
+      behavior change, already how the client works today for the agent
+      hops (it already listens for `task:updated`/`task:event` rather than
+      trusting the initial response to be final).
+- [ ] Per-job-type retry config with exponential backoff; a job that
+      exhausts retries moves to a dead-letter state (BullMQ's own failed-job
+      list, queried by the admin page below rather than a separate model).
+- [ ] Admin page "Failed jobs" (`/admin/jobs`, admin-gated like every other
+      admin page): org-scoped list, error summary per job, Retry and
+      Discard buttons calling new admin-only job-management routes.
+- [ ] Worker emits socket events through the API: `@socket.io/redis-emitter`
+      on the worker side, `@socket.io/redis-adapter` on the API's existing
+      `io` instance. The existing `OrchestratorEmitter` interface
+      (`taskUpdated`/`taskEvent`) doesn't change — only its implementation
+      inside the worker process does.
+- [ ] Gemini rate limiter moves to a Redis-backed sliding window (same
+      `GEMINI_RPM` semantics, shared across processes) — `llm/gemini.ts`'s
+      call site (`getLimiter().schedule(...)`) is unchanged; only
+      `rateLimiter.ts`'s internals change.
+- [ ] Playbook steps (`advancePlaybook`'s one-step-dispatch) run as
+      `playbookAdvance` jobs; independent ready steps enqueue as separate
+      jobs rather than one recursing into the next synchronously — this is
+      the actual "parallel steps are parallel jobs" requirement, replacing
+      `advancePlaybook`'s current "dispatch one, recurse on a fresh read"
+      design (itself a Phase 3 V2 fix for a double-dispatch bug — the job
+      queue's own per-job idempotency, Phase 2, is what makes a *job-level*
+      version of that same race safe).
+- [ ] Acceptance:
+  - [ ] Kill the worker mid-task, restart it: the task finishes, no lost or
+        duplicated `TaskEvent`s.
+  - [ ] Restart the API while a task is running in the worker: unaffected.
+  - [ ] A job that always throws ends up in "Failed jobs" after retries
+        exhaust; clicking Retry from the admin page runs it again.
+- **Time estimate: 5–7 hours** — the largest phase in V3, between the new
+  workspace, the `JobQueue` abstraction, and the Socket.IO cross-process
+  wiring. If the `JobQueue` design above doesn't keep the existing
+  integration tests passing unmodified, I'll stop and report exactly which
+  tests needed what change before going further, per the guardrail above.
+
+### Phase 2: Idempotency and task state machine
+
+- [ ] Idempotency key `taskId:hop:action` on every job; `TaskEvent` writes
+      become an upsert keyed on it (adding a unique index), so a job that
+      runs twice (a retry that actually succeeded before crashing) writes
+      exactly one event.
+- [ ] `publish`/`spend` tool calls (`toolRegistry.ts`'s `callTool`) store
+      their result keyed by the same idempotency key *before* returning
+      success — a retry reads the stored result instead of calling
+      `linkedin_ads.launch` (or Phase 5's real Slack post) a second time.
+- [ ] Pure `taskTransitions.ts`: an explicit table of allowed `TaskStatus`
+      transitions (e.g. `AWAITING_HUMAN → IN_PROGRESS | REJECTED`, never
+      `→ DONE` directly) plus a `canTransition`/`assertTransition` pair.
+      Every current inline `task.status = "..."` assignment in
+      `run.ts`/`playbooks.ts` routes through it. Unit-test every allowed
+      and forbidden transition — this is new pure-function test surface,
+      not edits to the 31 existing orchestrator tests.
+- [ ] `version` field on `Task` (optimistic concurrency): writes include
+      the expected version; a mismatch means someone else already handled
+      it, and the job retries (re-reads current state) instead of
+      overwriting. `resumeFromHuman`'s `APPROVE`/`REJECT` paths are where
+      this actually matters (two approvers racing).
+- [ ] Stuck-task sweeper: a repeatable BullMQ job scanning for tasks
+      `IN_PROGRESS` past a configurable limit, retrying or escalating them
+      with a `TaskEvent` explaining why (reusing `escalateToTopOfChain`'s
+      existing escalation path where applicable, not a new one).
+- [ ] Acceptance:
+  - [ ] A test helper forces the same spend job to run twice: exactly one
+        tool result, one `TaskEvent`.
+  - [ ] Two concurrent `approve` requests on one task: one succeeds, one
+        gets a 409 with a clear "already handled" message.
+  - [ ] A task manually left `IN_PROGRESS` past the sweep limit gets picked
+        up and gets an explanatory `TaskEvent`.
+- **Time estimate: 4–5 hours.**
+
+### Phase 3: Observability
+
+- [ ] Structured JSON logs via `pino`, replacing every `console.log`/
+      `console.error` in `apps/server` and the new `apps/worker`. Every
+      line carries `orgId`/`taskId`/`jobId`/`traceId` where known.
+      Redaction list (secrets, tokens, full prompts, email bodies) with a
+      unit test asserting the redactor actually strips each listed field
+      from a sample log object.
+- [ ] OpenTelemetry: one trace per task, child spans per job, per LLM call
+      (`gemini.ts`'s `classify`/`act`), per tool call (`callTool`), per
+      Mongo/Redis call. No-op (no exporter registered) unless
+      `OTEL_EXPORTER_OTLP_ENDPOINT` is set — built and tested in the no-op
+      state first, since that's the default for every environment without
+      the env var.
+- [ ] `GET /metrics` (Prometheus text format), bearer-token-protected via
+      `METRICS_TOKEN`: tasks by status, job duration histograms, queue
+      depth, failed-job count, LLM latency/errors per provider, approvals
+      currently waiting.
+- [ ] Sentry init for `api`, `worker`, and the client, each only if its DSN
+      env var (`SENTRY_DSN` / `VITE_SENTRY_DSN`) is set.
+- [ ] Acceptance:
+  - [ ] Run the demo campaign task; the same trace id appears in both API
+        and worker log lines for that task.
+  - [ ] `/metrics` returns 401 with no token, 200 with the right one.
+  - [ ] A thrown error appears in Sentry once a DSN is set — you'll verify
+        this one directly, since it needs a real Sentry project.
+- **Time estimate: 4–5 hours.**
+
+### Phase 4: Data safety
+
+- [ ] `scripts/backup.sh`: `mongodump` to a dated, gzip-compressed file
+      under `BACKUP_DIR`, pruning anything older than N days (env-
+      configurable). Never echoes the connection string, even on error.
+- [ ] `scripts/restore.sh`: restores into a database name passed as an
+      argument (never the live one by default — refuses to run without an
+      explicit name), asks for a typed confirmation before touching
+      anything.
+- [ ] `RUNBOOK.md`: backup, restore, health checks, reading logs, retrying
+      failed jobs (via the Phase 1 admin page), rolling back a deploy
+      (written now, fleshed out once Phase 6 exists).
+- [ ] Soft delete (`deletedAt: Date | null`) added to `Recruit`,
+      `RoleContract`, `Playbook` (V3.md's "workflows"), and — if a Business
+      Playbook/sections concept exists by then; none does yet in this
+      codebase, so this item may be a no-op until something matching that
+      description is built. `orgScopePlugin` extended to filter out
+      soft-deleted docs by default, with an explicit opt-in
+      (`{ includeDeleted: true }`-style query option) for anything that
+      needs to see them (the restore-verification step below, admin
+      recovery UI later).
+- [ ] Acceptance: back up a scratch database, soft- or hard-delete a
+      recruit in it for real, restore into a *different* scratch database
+      name, confirm the recruit is present there.
+- **Time estimate: 3–4 hours.**
+
+### Phase 5: CI (GitHub Actions)
+
+- [ ] `.nvmrc` pinning the Node version (`24`, matching this environment).
+- [ ] `.github/workflows/ci.yml`, on every PR and push to `main`: `npm ci`
+      with dependency caching, lint, typecheck (`tsc --noEmit` for both
+      workspaces), unit tests, `npm run eval` (mock mode).
+- [ ] Integration tests in CI against a Redis **service container** and
+      `mongodb-memory-server` (new dev dependency) instead of the real
+      dev database — `LLM_MODE=mock` always; CI never touches real API
+      keys or the dev Mongo/Redis instances.
+- [ ] Build steps for client, API, and worker (`npm run build` in each
+      workspace — `apps/worker` needs a build script added, matching the
+      API's existing `tsc -p tsconfig.json`).
+- [ ] Acceptance: push a branch with a deliberately failing test (or a
+      failing eval scenario) — the PR is blocked; fix it, it passes.
+- **Time estimate: 2–3 hours**, assuming `mongodb-memory-server` integrates
+  cleanly with the existing integration tests' `connectDb()` call (it
+  should, since that function just reads `MONGODB_URI` from the
+  environment — CI would set it to the ephemeral instance's URI).
+
+### Phase 6: CD over SSH
+
+- [ ] `.github/workflows/deploy.yml`: runs only after CI passes on `main`,
+      plus `workflow_dispatch`. Decodes `SSH_PRIVATE_KEY_B64` to a
+      `chmod 600` file, writes `SSH_KNOWN_HOSTS` verbatim (strict host
+      checking stays on, no exceptions), deletes the key file in a
+      `finally`-equivalent (`if: always()`) step.
+- [ ] `rsync`s the CI build to `DEPLOY_PATH/releases/<git-sha>` on the
+      server; `npm ci --omit=dev` there; symlinks the shared `.env`
+      (`DEPLOY_PATH/shared/.env`, server-only, never uploaded by CI).
+- [ ] Atomically flips `DEPLOY_PATH/current` to the new release, then
+      `pm2 reload ecosystem.config.cjs` (zero-downtime for `api`, graceful
+      drain-then-restart for `worker` — BullMQ's `worker.close()` already
+      waits for active jobs before resolving, which is what "finish
+      active jobs, stop taking new ones" needs under the hood).
+- [ ] Smoke test from CI: `APP_URL/readyz` returns 200 within 60s of the
+      reload. On failure: flip the symlink back, reload PM2 again, mark
+      the deploy failed, post to Slack.
+- [ ] Keep the last 5 releases, prune older ones after a successful deploy.
+- [ ] `ecosystem.config.cjs` (apps `api`+`worker`, env from the shared
+      `.env`, log file paths, restart limits) and
+      `scripts/server-setup.md` (Node via nvm, PM2, Redis, `pm2 startup`,
+      directory layout, the deploy user's `authorized_keys`) — written
+      once you've picked a server, so the paths/commands in it are real
+      rather than placeholders.
+- [ ] Acceptance: a push to `main` deploys automatically; a release with a
+      deliberately broken `/readyz` rolls back and the previous version
+      keeps serving the whole time.
+- **Time estimate: 4–5 hours**, most of it first-run debugging of the SSH/
+  rsync/PM2 mechanics against your actual server rather than the workflow
+  YAML itself.
+
+---
+
+## Overall risks
+
+- **Phase 1 is the one that can genuinely blow its estimate.** Converting a
+  fully-synchronous, deeply-recursive orchestrator into job-driven hops
+  while keeping `createTask`/`resumeFromHuman`'s external behavior and the
+  existing integration tests intact is the single hardest piece of V3. The
+  `JobQueue` dual-implementation design above is meant to contain that risk;
+  if it doesn't hold up in practice, I stop and report rather than starting
+  to rewrite tests.
+- **Phase 6 has an unknown-until-we-get-there dependency on your actual
+  server.** PM2 process names, directory layout, and the exact SSH
+  mechanics can't be nailed down from this plan alone — expect some
+  back-and-forth once we're there, which is why its estimate includes
+  debugging time rather than just the YAML.
+- **No GitHub remote exists yet.** Phases 5 and 6 are blocked on this
+  specifically (not Phases 0–4), flagged under "Waiting on Hassaan" above.
+- **Mock mode must keep working everywhere**, per your own constraint —
+  every new piece (job queue, rate limiter, tracing, metrics) needs a
+  verified no-dependency-configured path, not just a "works when everything
+  is set up" happy path.
