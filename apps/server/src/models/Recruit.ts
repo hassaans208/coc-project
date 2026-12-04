@@ -16,6 +16,8 @@ export interface RecruitDoc {
   model?: string;
   personaPrompt?: string;
   credential?: Types.ObjectId | null;
+  /** Soft delete — managed by orgScopePlugin's softDelete option, never set directly. Invisible to normal queries once set. */
+  deletedAt?: Date | null;
 }
 
 const recruitSchema = new Schema<RecruitDoc>(
@@ -39,6 +41,6 @@ const recruitSchema = new Schema<RecruitDoc>(
 // The same person (email) may belong to more than one company.
 recruitSchema.index({ orgId: 1, email: 1 }, { unique: true });
 recruitSchema.index({ orgId: 1, clerkUserId: 1 });
-recruitSchema.plugin(orgScopePlugin, { modelName: "Recruit" });
+recruitSchema.plugin(orgScopePlugin, { modelName: "Recruit", softDelete: true });
 
 export const Recruit = model<RecruitDoc>("Recruit", recruitSchema);

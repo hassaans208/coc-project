@@ -16,6 +16,8 @@ export interface PlaybookDoc {
   triggerCategories: string[];
   description: string;
   steps: PlaybookStepDoc[];
+  /** Soft delete — managed by orgScopePlugin's softDelete option, never set directly. Invisible to normal queries once set. */
+  deletedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -44,6 +46,6 @@ const playbookSchema = new Schema<PlaybookDoc>(
 );
 
 playbookSchema.index({ orgId: 1 });
-playbookSchema.plugin(orgScopePlugin, { modelName: "Playbook" });
+playbookSchema.plugin(orgScopePlugin, { modelName: "Playbook", softDelete: true });
 
 export const Playbook = model<PlaybookDoc>("Playbook", playbookSchema);

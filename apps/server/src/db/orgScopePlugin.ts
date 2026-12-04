@@ -33,13 +33,25 @@ function handleViolation(modelName: string, detail: string): void {
   logger.warn(message);
 }
 
-export function orgScopePlugin(schema: Schema, options: { modelName: string }): void {
-  const { modelName } = options;
+export function orgScopePlugin(schema: Schema, options: { modelName: string; softDelete?: boolean }): void {
+  const { modelName, softDelete = false } = options;
+
+  if (softDelete) {
+    schema.add({ deletedAt: { type: Date, default: null } });
+  }
 
   schema.pre(QUERY_HOOKS, function (this: Query<unknown, unknown>, next: CallbackWithoutResultAndOptionalError) {
     const filter = this.getQuery();
     if (!("orgId" in filter)) {
       handleViolation(modelName, `query(${JSON.stringify(filter)})`);
+    }
+    // Soft-deleted docs are invisible by default — a query that already
+    // names deletedAt explicitly (e.g. the restore-verification path, or a
+    // future admin recovery UI listing exactly the deleted ones) or passes
+    // { includeDeleted: true } opts out of this filter, not the plugin's
+    // org check above, which always applies.
+    if (softDelete && !("deletedAt" in filter) && !(this.getOptions() as { includeDeleted?: boolean }).includeDeleted) {
+      this.where({ deletedAt: null });
     }
     next();
   });

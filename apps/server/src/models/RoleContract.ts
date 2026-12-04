@@ -35,6 +35,8 @@ export interface RoleContractDoc {
   definitionOfDone: string[];
   style: string;
   examples: ExampleDoc[];
+  /** Soft delete — managed by orgScopePlugin's softDelete option, never set directly. Invisible to normal queries once set. */
+  deletedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -90,6 +92,6 @@ const roleContractSchema = new Schema<RoleContractDoc>(
 // Never mutate a published version — editing creates a new version instead,
 // so {orgId, designation, version} is the natural identity.
 roleContractSchema.index({ orgId: 1, designation: 1, version: 1 }, { unique: true });
-roleContractSchema.plugin(orgScopePlugin, { modelName: "RoleContract" });
+roleContractSchema.plugin(orgScopePlugin, { modelName: "RoleContract", softDelete: true });
 
 export const RoleContract = model<RoleContractDoc>("RoleContract", roleContractSchema);
