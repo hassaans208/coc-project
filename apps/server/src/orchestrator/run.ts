@@ -1,4 +1,4 @@
-import type { HydratedDocument } from "mongoose";
+import mongoose, { type HydratedDocument } from "mongoose";
 import { getLlmProvider } from "../llm/index.js";
 import { Department, Designation, Recruit, Task, TaskEvent } from "../models/index.js";
 import type { TaskDoc } from "../models/Task.js";
@@ -17,6 +17,7 @@ import { createSubtasksForPlaybook, matchPlaybook, resumePlaybookSubtaskFromHuma
 import { getQueue } from "./queue.js";
 import { getDefaultEmitter } from "./emitter.js";
 import { setStatus } from "./taskTransitions.js";
+import { TaskConflictError } from "./errors.js";
 
 interface TaskPayload {
   category: string;
@@ -437,6 +438,31 @@ export async function resumeFromHuman(
   if (!humanRecruitDoc) throw new Error("Current assignee not found");
   const humanRecruit = toPlainRecruit(humanRecruitDoc);
 
+  // Two concurrent decisions on the same AWAITING_HUMAN task (two approvers
+  // racing) both pass the precondition check above, loading the same
+  // version — whichever's task.save() below runs first wins and bumps it;
+  // the second's save() throws VersionError (its filter no longer matches
+  // the now-stale version it loaded) instead of silently overwriting the
+  // first's changes. Converted to a typed error here so the route layer
+  // can map it to a 409 rather than a generic 500.
+  try {
+    return await applyHumanDecision(orgId, task, decision, humanRecruitDoc, humanRecruit, emitter);
+  } catch (err) {
+    if (err instanceof mongoose.Error.VersionError) {
+      throw new TaskConflictError();
+    }
+    throw err;
+  }
+}
+
+async function applyHumanDecision(
+  orgId: string,
+  task: HydratedDocument<TaskDoc>,
+  decision: HumanDecisionInput,
+  humanRecruitDoc: HydratedDocument<import("../models/Recruit.js").RecruitDoc>,
+  humanRecruit: RecruitPlain,
+  emitter: OrchestratorEmitter
+): Promise<HydratedDocument<TaskDoc>> {
   if (task.parentTask) {
     return resumePlaybookSubtaskFromHuman(task, decision, humanRecruit, emitter);
   }

@@ -1,10 +1,21 @@
+import type { NextFunction, Response } from "express";
 import { Router } from "express";
 import { z } from "zod";
 import { linkRecruit, requireApiAuth, requireOrg } from "../auth/middleware.js";
 import { Playbook, Recruit, Task, TaskEvent } from "../models/index.js";
+import { TaskConflictError } from "../orchestrator/errors.js";
 import type { OrchestratorEmitter } from "../orchestrator/emitter.js";
 import { createTask, resumeFromHuman } from "../orchestrator/run.js";
 import { getVisibleTaskIdsForRecruit } from "../orchestrator/visibility.js";
+
+/** Two approvers racing on the same task: the loser's resumeFromHuman throws TaskConflictError, not a generic 500. */
+function handleResumeError(err: unknown, res: Response, next: NextFunction): void {
+  if (err instanceof TaskConflictError) {
+    res.status(409).json({ error: err.message });
+    return;
+  }
+  next(err);
+}
 
 const createTaskSchema = z.object({
   title: z.string().min(1),
@@ -145,7 +156,7 @@ export function tasksRouter(emitter: OrchestratorEmitter): Router {
       const task = await resumeFromHuman(req.orgId!, req.params.id, { type: "APPROVE", ...body }, emitter);
       res.json(task);
     } catch (err) {
-      next(err);
+      handleResumeError(err, res, next);
     }
   });
 
@@ -155,7 +166,7 @@ export function tasksRouter(emitter: OrchestratorEmitter): Router {
       const task = await resumeFromHuman(req.orgId!, req.params.id, { type: "REJECT", ...body }, emitter);
       res.json(task);
     } catch (err) {
-      next(err);
+      handleResumeError(err, res, next);
     }
   });
 
@@ -169,7 +180,7 @@ export function tasksRouter(emitter: OrchestratorEmitter): Router {
       const task = await resumeFromHuman(req.orgId!, req.params.id, { type: "ANSWER", ...body }, emitter);
       res.json(task);
     } catch (err) {
-      next(err);
+      handleResumeError(err, res, next);
     }
   });
 
@@ -183,7 +194,7 @@ export function tasksRouter(emitter: OrchestratorEmitter): Router {
       const task = await resumeFromHuman(req.orgId!, req.params.id, { type: "DELEGATE", ...body }, emitter);
       res.json(task);
     } catch (err) {
-      next(err);
+      handleResumeError(err, res, next);
     }
   });
 

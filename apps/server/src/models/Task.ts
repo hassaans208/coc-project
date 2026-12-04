@@ -30,6 +30,8 @@ export interface TaskDoc {
   playbookStepId: string | null;
   /** Set only for a playbook step — sibling step ids (within the same parent) that must be DONE before this one can dispatch. */
   dependsOnStepIds: string[];
+  /** Optimistic-concurrency version, managed by Mongoose (see the schema's versionKey/optimisticConcurrency options) — never set directly. */
+  version: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -49,7 +51,18 @@ const taskSchema = new Schema<TaskDoc>(
     playbookStepId: { type: String, default: null },
     dependsOnStepIds: { type: [String], required: true, default: [] },
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+    // Optimistic concurrency, named "version" rather than Mongoose's default
+    // "__v" — two concurrent writes to the same task (two approvers racing
+    // on the same AWAITING_HUMAN task) load the same version; whichever
+    // saves first wins and bumps it, the second's save() throws
+    // VersionError (its filter no longer matches) instead of silently
+    // overwriting the first's changes. No existing .save() call site needs
+    // to change — this is enforced by the schema itself.
+    versionKey: "version",
+    optimisticConcurrency: true,
+  }
 );
 
 taskSchema.index({ orgId: 1, currentAssignee: 1 });
