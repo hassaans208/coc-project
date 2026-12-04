@@ -471,20 +471,71 @@ after each, same cadence as the phase boundaries so far.
 - **Actual time: ~2.5 hours**, over estimate because of the Phase 2b
   live-verification correction (see above) found while building this.
 
-## Phase 3 — Playbooks and subtasks
+## Phase 3 — Playbooks and subtasks ✅ done
 
-- [ ] `Playbook` model (org-scoped), seed "Paid social campaign"
-- [ ] Classify step also picks a playbook or "none" (v1 single-task path
-      stays the fallback — nothing in v1's flow should regress for tasks
-      that don't match a playbook)
-- [ ] Parent task → subtasks per step; dependency-ordered execution;
-      parallel steps still funnel through the one rate limiter
-- [ ] Step output stored and passed as input to dependent steps
-- [ ] Client: step list with live per-step status on the task page
-- [ ] Acceptance: "$300 LinkedIn campaign for HR managers in UAE" completes
-      all steps in mock; "Run a LinkedIn campaign" (missing budget/audience)
-      stops at step 1 and asks the requester
-- **Time estimate: 3–4 hours.**
+- [x] `Playbook` model (org-scoped), seeded alongside RoleContracts in
+      `seedOrgDefaults`: "Paid social campaign" — brief → {ad copy,
+      creative brief, targeting plan} → human approval gate → launch →
+      report, matching V2.md's 7-step spec exactly.
+- [x] `createTask`'s classify step also matches a playbook by category —
+      deterministic, code-level match against the same category the LLM
+      already classified, not a second LLM call. No match → v1's
+      single-designation routing is the unchanged fallback.
+- [x] Parent task → one subtask per step. `advancePlaybook` dispatches
+      exactly one newly-ready step per call and recurses on a fresh DB
+      read, rather than looping over an in-memory snapshot — a loop-based
+      first attempt double-dispatched steps, because a dispatched step's
+      own completion recurses into `advancePlaybook`, racing the stale
+      list still being iterated by its caller. Independent steps (ad copy,
+      creative brief, targeting plan) still funnel through the one rate
+      limiter since they go through the same `getLlmProvider().act()`.
+      The approval gate is a deterministic code decision, not an LLM
+      call: walk up from the step's owner to the first human-staffed
+      designation, since Phase 4's own "no exceptions" spend-approval
+      rule means a human must always sign off, whatever an agent's
+      authority. `resumeFromHuman` branches to a parallel
+      `resumePlaybookSubtaskFromHuman` for ANSWER/APPROVE/REJECT when a
+      task has a `parentTask`, leaving the single-task branches untouched.
+- [x] Step output stored and passed as input to dependent steps — **found
+      live, not in testing**: this was built but subtly broken at first.
+      Every subtask's description was set to the step's generic
+      deliverable label only, never the original request or a completed
+      dependency's output, so the brief step couldn't see what was
+      actually asked and every dependent step couldn't see what earlier
+      steps produced. Fixed: descriptions always include the original
+      request; `dispatchPlaybookStep` appends each satisfied dependency's
+      output immediately before dispatch. Also found live: a `??` vs `||`
+      bug (in both `playbooks.ts` and two equivalent spots in
+      `run.ts`) where a model returning a present-but-empty output or
+      question string silently produced a blank result, since `??` only
+      falls back on null/undefined.
+- [x] Client: `PlaybookPanel` component + `GET /api/tasks/:id/playbook`,
+      shown under the chat bubble when `task:create`'s ack reports a
+      `playbookId`, refetching on every `task:updated` socket event.
+      `InboxPage` labels playbook-step subtasks and hides Delegate for
+      them (not supported for playbook steps).
+- [x] Acceptance, verified live against real Gemini end to end (not just
+      mock — a freshly-created org, since `seedOrgDefaults` only seeds
+      brand-new orgs and a Playbook didn't exist for already-seeded test
+      orgs from earlier phases): "Run a $300 campaign on LinkedIn
+      targeting HR managers in UAE" ran all 7 steps to completion,
+      including a real human approval, and produced a final report with
+      the actual assembled package (real targeting numbers, real
+      creative direction — not placeholders). "Run a LinkedIn campaign"
+      (no budget, no audience, no product) correctly stopped at the
+      brief step and asked the CMO; answering it resumed correctly and
+      the *dependent* ad-copy/creative-brief/targeting-plan steps then
+      correctly asked their own follow-up questions too (the brief
+      still didn't say what product was being promoted) — confirming
+      the dependency-passing fix and the multi-step ask/resume cycle
+      both work, not just the first hop. Also found and fixed live: the
+      seeded playbook's `triggerCategories` was only `["campaign"]`, but
+      live `classify()` sometimes picks the equally-valid
+      `"campaign_execution"` for the same kind of request — added as a
+      second trigger. 77/77 tests pass (3 new playbook integration tests
+      — scripted LLM, real DB — covering the full happy path, the
+      ask-and-resume path, and a human rejection stopping the whole run).
+- **Actual time: ~3.5 hours**, in line with the estimate.
 
 ## Phase 4 — Tools and approval gates
 
