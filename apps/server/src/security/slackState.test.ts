@@ -6,30 +6,25 @@ beforeAll(() => {
 });
 
 describe("slack OAuth state", () => {
-  it("verifies a state it signed, for the same org", () => {
+  it("returns the embedded orgId for a state it signed", () => {
     const state = signSlackOAuthState("org_abc");
-    expect(verifySlackOAuthState(state, "org_abc")).toBe(true);
-  });
-
-  it("rejects a state checked against a different org", () => {
-    const state = signSlackOAuthState("org_abc");
-    expect(verifySlackOAuthState(state, "org_other")).toBe(false);
+    expect(verifySlackOAuthState(state)).toBe("org_abc");
   });
 
   it("rejects a tampered mac", () => {
     const state = signSlackOAuthState("org_abc");
     const tampered = state.slice(0, -2) + "00";
-    expect(verifySlackOAuthState(tampered, "org_abc")).toBe(false);
+    expect(verifySlackOAuthState(tampered)).toBeNull();
   });
 
   it("rejects a malformed state", () => {
-    expect(verifySlackOAuthState("not-a-valid-state", "org_abc")).toBe(false);
+    expect(verifySlackOAuthState("not-a-valid-state")).toBeNull();
   });
 
-  it("rejects a state with the org field swapped to match, but a mac signed for a different org", () => {
+  it("rejects a forged state with an org field swapped onto a mac signed for a different org", () => {
     const stateForOther = signSlackOAuthState("org_other");
     const [nonce, , mac] = stateForOther.split(".");
     const forged = `${nonce}.org_abc.${mac}`;
-    expect(verifySlackOAuthState(forged, "org_abc")).toBe(false);
+    expect(verifySlackOAuthState(forged)).toBeNull();
   });
 });

@@ -17,16 +17,23 @@ export function signSlackOAuthState(orgId: string): string {
   return `${payload}.${sign(payload)}`;
 }
 
-/** True only if the state was signed by us, for this exact orgId, and hasn't been tampered with. */
-export function verifySlackOAuthState(state: string, expectedOrgId: string): boolean {
+/**
+ * Verifies the state was signed by us and hasn't been tampered with, and
+ * returns the orgId embedded in it — or null if invalid. Slack's OAuth
+ * callback is a plain cross-origin browser redirect with no Clerk session
+ * available to check against (no shared cookie, no way to attach a Bearer
+ * header to a navigation), so this signed state *is* the callback's entire
+ * authentication: the orgId it returns is trusted because only our own
+ * server, in an already-authenticated admin request, could have signed it.
+ */
+export function verifySlackOAuthState(state: string): string | null {
   const parts = state.split(".");
-  if (parts.length !== 3) return false;
+  if (parts.length !== 3) return null;
   const [nonce, orgId, mac] = parts;
-  if (orgId !== expectedOrgId) return false;
 
   const expectedMac = sign(`${nonce}.${orgId}`);
   const macBuf = Buffer.from(mac, "hex");
   const expectedBuf = Buffer.from(expectedMac, "hex");
-  if (macBuf.length !== expectedBuf.length) return false;
-  return timingSafeEqual(macBuf, expectedBuf);
+  if (macBuf.length !== expectedBuf.length) return null;
+  return timingSafeEqual(macBuf, expectedBuf) ? orgId : null;
 }

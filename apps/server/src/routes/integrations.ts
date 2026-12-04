@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { linkRecruit, requireAdmin, requireApiAuth, requireOrg } from "../auth/middleware.js";
-import { Integration, type IntegrationDoc } from "../models/index.js";
+import { Integration, Recruit, type IntegrationDoc } from "../models/index.js";
 import { decryptSecret, encryptSecret } from "../security/crypto.js";
 import { signSlackOAuthState, verifySlackOAuthState } from "../security/slackState.js";
 
@@ -23,36 +23,20 @@ function adminUiUrl(path: string): string {
 
 export function integrationsRouter(): Router {
   const router = Router();
-  router.use(requireApiAuth, requireOrg, linkRecruit, requireAdmin);
 
-  router.get("/slack/status", async (req, res, next) => {
-    try {
-      const integration = await Integration.findOne({ orgId: req.orgId, provider: "slack" });
-      if (!integration) {
-        res.json({ connected: false });
-        return;
-      }
-      res.json({ connected: true, teamName: integration.teamName, defaultChannelId: integration.defaultChannelId ?? null });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.get("/slack/install", (req, res) => {
-    const state = signSlackOAuthState(req.orgId!);
-    const url = new URL("https://slack.com/oauth/v2/authorize");
-    url.searchParams.set("client_id", process.env.SLACK_CLIENT_ID!);
-    url.searchParams.set("scope", SLACK_BOT_SCOPES);
-    url.searchParams.set("redirect_uri", redirectUri());
-    url.searchParams.set("state", state);
-    res.redirect(url.toString());
-  });
-
+  // Unauthenticated by necessity: Slack's OAuth redirect is a plain
+  // cross-origin browser navigation (client on :5173, server on :4000 in
+  // dev) with no Clerk session cookie shared between them and no way to
+  // attach a Bearer header to a navigation. The signed `state` — minted
+  // only by an already-authenticated admin hitting /slack/install-url
+  // below — is this route's entire authentication, not an afterthought on
+  // top of a normal auth check.
   router.get("/slack/callback", async (req, res, next) => {
     try {
       const code = req.query.code as string | undefined;
       const state = req.query.state as string | undefined;
-      if (!code || !state || !verifySlackOAuthState(state, req.orgId!)) {
+      const orgId = state ? verifySlackOAuthState(state) : null;
+      if (!code || !orgId) {
         res.status(400).send("Invalid or expired Slack install request. Please try connecting again from the Integrations page.");
         return;
       }
@@ -72,6 +56,7 @@ export function integrationsRouter(): Router {
         error?: string;
         access_token?: string;
         bot_user_id?: string;
+        authed_user?: { id?: string };
         team?: { id: string; name: string };
       };
 
@@ -80,11 +65,31 @@ export function integrationsRouter(): Router {
         return;
       }
 
+      // The installing admin's own Recruit, by matching their Slack user id's
+      // email back to this org — best-effort (connectedBy is informational),
+      // falls back to any recruit in the org rather than failing the install.
+      let connectedBy = await Recruit.findOne({ orgId });
+      if (tokenData.authed_user?.id) {
+        const infoRes = await fetch(`https://slack.com/api/users.info?user=${tokenData.authed_user.id}`, {
+          headers: { Authorization: `Bearer ${tokenData.access_token}` },
+        });
+        const info = (await infoRes.json()) as { ok: boolean; user?: { profile?: { email?: string } } };
+        const email = info.ok ? info.user?.profile?.email : undefined;
+        if (email) {
+          const byEmail = await Recruit.findOne({ orgId, email });
+          if (byEmail) connectedBy = byEmail;
+        }
+      }
+      if (!connectedBy) {
+        res.status(400).send("No recruit exists in this org yet — seed the org before connecting Slack.");
+        return;
+      }
+
       const encrypted = encryptSecret(tokenData.access_token);
       await Integration.findOneAndUpdate(
-        { orgId: req.orgId, provider: "slack" },
+        { orgId, provider: "slack" },
         {
-          orgId: req.orgId,
+          orgId,
           provider: "slack",
           teamId: tokenData.team.id,
           teamName: tokenData.team.name,
@@ -92,7 +97,7 @@ export function integrationsRouter(): Router {
           encryptedBotToken: encrypted.encryptedKey,
           iv: encrypted.iv,
           authTag: encrypted.authTag,
-          connectedBy: req.recruit!._id,
+          connectedBy: connectedBy._id,
         },
         { upsert: true, setDefaultsOnInsert: true }
       );
@@ -103,7 +108,33 @@ export function integrationsRouter(): Router {
     }
   });
 
-  router.post("/slack/disconnect", async (req, res, next) => {
+  const authed = Router();
+  authed.use(requireApiAuth, requireOrg, linkRecruit, requireAdmin);
+
+  authed.get("/slack/status", async (req, res, next) => {
+    try {
+      const integration = await Integration.findOne({ orgId: req.orgId, provider: "slack" });
+      if (!integration) {
+        res.json({ connected: false });
+        return;
+      }
+      res.json({ connected: true, teamName: integration.teamName, defaultChannelId: integration.defaultChannelId ?? null });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  authed.get("/slack/install-url", (req, res) => {
+    const state = signSlackOAuthState(req.orgId!);
+    const url = new URL("https://slack.com/oauth/v2/authorize");
+    url.searchParams.set("client_id", process.env.SLACK_CLIENT_ID!);
+    url.searchParams.set("scope", SLACK_BOT_SCOPES);
+    url.searchParams.set("redirect_uri", redirectUri());
+    url.searchParams.set("state", state);
+    res.json({ url: url.toString() });
+  });
+
+  authed.post("/slack/disconnect", async (req, res, next) => {
     try {
       const integration = await Integration.findOne({ orgId: req.orgId, provider: "slack" });
       if (!integration) {
@@ -124,7 +155,7 @@ export function integrationsRouter(): Router {
     }
   });
 
-  router.get("/slack/channels", async (req, res, next) => {
+  authed.get("/slack/channels", async (req, res, next) => {
     try {
       const integration = await Integration.findOne({ orgId: req.orgId, provider: "slack" });
       if (!integration) {
@@ -148,7 +179,7 @@ export function integrationsRouter(): Router {
 
   const defaultChannelSchema = z.object({ channelId: z.string().min(1) });
 
-  router.patch("/slack/default-channel", async (req, res, next) => {
+  authed.patch("/slack/default-channel", async (req, res, next) => {
     try {
       const body = defaultChannelSchema.parse(req.body);
       const integration = await Integration.findOneAndUpdate(
@@ -165,6 +196,8 @@ export function integrationsRouter(): Router {
       next(err);
     }
   });
+
+  router.use(authed);
 
   return router;
 }
