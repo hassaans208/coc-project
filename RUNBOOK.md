@@ -120,7 +120,28 @@ recovery path, not a self-service one.
 
 ## Rolling back a deploy
 
-_Written once V3 Phase 6 (CD) exists — will describe flipping the
-`DEPLOY_PATH/current` symlink back to the previous release and reloading
-PM2, which is also what the deploy workflow's own automatic rollback does
-on a failed smoke test._
+Automatic: if a deploy's smoke test (`APP_URL/readyz` returning 200 within
+60s of the PM2 reload) fails, `.github/workflows/deploy.yml` flips
+`DEPLOY_PATH/current` back to the previous release and reloads PM2 itself
+— no manual step needed for that case.
+
+Manual (something passed the smoke test but is still wrong): on the
+server,
+
+```bash
+cd $DEPLOY_PATH/releases
+ls -dt */            # newest first — pick the release before the bad one
+ln -sfn $DEPLOY_PATH/releases/<previous-sha> $DEPLOY_PATH/current
+cd $DEPLOY_PATH/current
+pm2 reload ecosystem.config.cjs
+```
+
+The last 5 releases are kept (older ones pruned after each successful
+deploy), so rolling back more than one deploy is still just picking an
+earlier directory under `releases/` — as long as it hasn't been pruned.
+
+To deploy a *specific* commit rather than whatever's newest on `main`
+(e.g. re-running a deploy after fixing something unrelated), use the
+`workflow_dispatch` trigger on `deploy.yml` from the Actions tab — it
+always deploys `main` at its current tip, so this is really "run the
+deploy workflow now" rather than "deploy an arbitrary ref."

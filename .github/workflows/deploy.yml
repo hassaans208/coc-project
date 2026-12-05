@@ -1,0 +1,133 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    # workflow_run fires for every branch CI runs on — only deploy when
+    # that run was on main and actually passed; workflow_dispatch is
+    # always a deliberate manual trigger, so it skips this check.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      SSH_IP: ${{ secrets.SSH_IP }}
+      SSH_PORT: ${{ secrets.SSH_PORT }}
+      APP_URL: ${{ secrets.APP_URL }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build server
+        run: npm run build -w apps/server
+
+      - name: Build client
+        run: npm run build -w apps/client
+
+      - name: Build worker
+        run: npm run build -w apps/worker
+
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY_B64 }}" | base64 -d > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Strict host checking stays on, no exceptions — this is the
+          # server's own known host key, not a bypass.
+          echo "${{ secrets.SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Determine release directory
+        id: release
+        run: echo "dir=$DEPLOY_PATH/releases/${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: rsync build to the server
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" "$SSH_USER@$SSH_IP" "mkdir -p '${{ steps.release.outputs.dir }}'"
+          rsync -az --exclude node_modules --exclude '.git' \
+            -e "ssh -i ~/.ssh/deploy_key -p $SSH_PORT" \
+            ./ "$SSH_USER@$SSH_IP:${{ steps.release.outputs.dir }}/"
+
+      - name: Install production deps, symlink the shared .env
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" "$SSH_USER@$SSH_IP" '
+            set -e
+            cd "${{ steps.release.outputs.dir }}"
+            npm ci --omit=dev
+            ln -sf "'"$DEPLOY_PATH"'/shared/.env" .env
+          '
+
+      - name: Flip current symlink, reload PM2
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" "$SSH_USER@$SSH_IP" '
+            set -e
+            ln -sfn "${{ steps.release.outputs.dir }}" "'"$DEPLOY_PATH"'/current"
+            cd "'"$DEPLOY_PATH"'/current"
+            pm2 reload ecosystem.config.cjs
+          '
+
+      - name: Smoke test
+        id: smoke
+        run: |
+          for i in $(seq 1 12); do
+            if curl -sf "$APP_URL/readyz" > /dev/null; then
+              echo "readyz OK"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "readyz never returned 200 within 60s"
+          exit 1
+
+      - name: Roll back (readyz never came up)
+        if: failure() && steps.smoke.outcome == 'failure'
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" "$SSH_USER@$SSH_IP" '
+            set -e
+            cd "'"$DEPLOY_PATH"'/releases"
+            PREVIOUS=$(ls -dt */ | grep -v "$(basename "${{ steps.release.outputs.dir }}")/" | head -1)
+            ln -sfn "'"$DEPLOY_PATH"'/releases/${PREVIOUS%/}" "'"$DEPLOY_PATH"'/current"
+            cd "'"$DEPLOY_PATH"'/current"
+            pm2 reload ecosystem.config.cjs
+          '
+
+      - name: Notify Slack on failure
+        if: failure()
+        env:
+          SLACK_DEPLOY_WEBHOOK_URL: ${{ secrets.SLACK_DEPLOY_WEBHOOK_URL }}
+        run: |
+          if [ -z "$SLACK_DEPLOY_WEBHOOK_URL" ]; then
+            echo "SLACK_DEPLOY_WEBHOOK_URL not set — skipping (no-op, same as every other optional integration in this app)"
+            exit 0
+          fi
+          curl -sf -X POST -H 'Content-Type: application/json' \
+            -d "{\"text\": \"Deploy of ${GITHUB_SHA} failed and was rolled back. See $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\"}" \
+            "$SLACK_DEPLOY_WEBHOOK_URL"
+
+      - name: Prune old releases (keep the last 5)
+        if: success()
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" "$SSH_USER@$SSH_IP" '
+            cd "'"$DEPLOY_PATH"'/releases"
+            ls -dt */ | tail -n +6 | xargs -r rm -rf
+          '
+
+      - name: Clean up the SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
