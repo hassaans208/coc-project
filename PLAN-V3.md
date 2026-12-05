@@ -1,5 +1,11 @@
 # Chain of Command — V3 Plan (reliability foundation)
 
+**Phases 0–4 ✅ complete and live-verified. Phases 5–6 code-complete,
+acceptance not yet confirmed** — both blocked on things outside this
+repo: Phase 5 on a GitHub account billing lock, Phase 6 on Phase 5's CI
+run (its own deploy trigger) plus the one-time server setup steps, which
+need an explicit go-ahead before touching the real production server.
+
 Builds on V1 and V2 (`PLAN.md`, `PLAN-V2.md`), both complete and live-verified.
 V3 does not change what the orchestrator decides — the hybrid classify→route→act
 pipeline, role contracts, playbooks, tool gates and approval rules are all
@@ -469,37 +475,50 @@ you why" trigger from V2.md's guardrail, carried over.
   cleanly with the existing integration tests' `connectDb()` call (it
   did).
 
-### Phase 6: CD over SSH
+### Phase 6: CD over SSH — code complete, not yet live-tested
 
-- [ ] `.github/workflows/deploy.yml`: runs only after CI passes on `main`,
-      plus `workflow_dispatch`. Decodes `SSH_PRIVATE_KEY_B64` to a
-      `chmod 600` file, writes `SSH_KNOWN_HOSTS` verbatim (strict host
-      checking stays on, no exceptions), deletes the key file in a
-      `finally`-equivalent (`if: always()`) step.
-- [ ] `rsync`s the CI build to `DEPLOY_PATH/releases/<git-sha>` on the
+- [x] `.github/workflows/deploy.yml`: runs after CI's `workflow_run`
+      completes successfully on `main`, plus `workflow_dispatch`. Decodes
+      `SSH_PRIVATE_KEY_B64` to a `chmod 600` file, writes `SSH_KNOWN_HOSTS`
+      verbatim (strict host checking stays on, no exceptions), deletes the
+      key file in an `if: always()` step.
+- [x] `rsync`s the build to `DEPLOY_PATH/releases/<git-sha>` on the
       server; `npm ci --omit=dev` there; symlinks the shared `.env`
       (`DEPLOY_PATH/shared/.env`, server-only, never uploaded by CI).
-- [ ] Atomically flips `DEPLOY_PATH/current` to the new release, then
+- [x] Atomically flips `DEPLOY_PATH/current` to the new release, then
       `pm2 reload ecosystem.config.cjs` (zero-downtime for `api`, graceful
-      drain-then-restart for `worker` — BullMQ's `worker.close()` already
-      waits for active jobs before resolving, which is what "finish
-      active jobs, stop taking new ones" needs under the hood).
-- [ ] Smoke test from CI: `APP_URL/readyz` returns 200 within 60s of the
-      reload. On failure: flip the symlink back, reload PM2 again, mark
-      the deploy failed, post to Slack.
-- [ ] Keep the last 5 releases, prune older ones after a successful deploy.
-- [ ] `ecosystem.config.cjs` (apps `api`+`worker`, env from the shared
-      `.env`, log file paths, restart limits) and
-      `scripts/server-setup.md` (Node via nvm, PM2, Redis, `pm2 startup`,
-      directory layout, the deploy user's `authorized_keys`) — written
-      once you've picked a server, so the paths/commands in it are real
-      rather than placeholders.
+      drain-then-restart for `worker` via a generous `kill_timeout` — this
+      app's own SIGTERM handler already calls BullMQ's `worker.close()`,
+      which waits for any active job before resolving).
+- [x] Smoke test from the workflow: `APP_URL/readyz` returns 200 within
+      60s of the reload. On failure: flip the symlink back, reload PM2
+      again. Posts to Slack on any failure, but only if
+      `SLACK_DEPLOY_WEBHOOK_URL` is set — no secret configured for that
+      yet, so it's a no-op for now, same pattern as every other optional
+      integration in this app.
+- [x] Keeps the last 5 releases, prunes older ones after a successful
+      deploy.
+- [x] `ecosystem.config.cjs` (apps `api`+`worker`, relative paths so it
+      never needs the real `DEPLOY_PATH` baked in, log file paths,
+      restart limits) and `scripts/server-setup.md`, filled in with the
+      real server (`root@72.62.248.149:22`, deploy path `/var/sites/coc`)
+      — nvm/Node 24, PM2 + `pm2 startup`, the directory layout, where the
+      deploy key's public half goes, and the one-time `pm2 start` + `pm2
+      save` the very first deploy needs before any later `pm2 reload` has
+      something to reload. Never the private key itself.
 - [ ] Acceptance: a push to `main` deploys automatically; a release with a
       deliberately broken `/readyz` rolls back and the previous version
-      keeps serving the whole time.
+      keeps serving the whole time. **Not attempted yet** — this workflow's
+      own trigger is CI passing on `main`, and Phase 5's CI run is still
+      blocked on the GitHub account billing lock. Actually exercising this
+      also means SSHing into the real production server for the one-time
+      setup steps in `scripts/server-setup.md` (Node, PM2, directory
+      layout) — holding on that until explicitly asked to, per the standing
+      "ask before touching production outside the deploy workflow" rule,
+      same reasoning as not pushing to GitHub without asking first.
 - **Time estimate: 4–5 hours**, most of it first-run debugging of the SSH/
   rsync/PM2 mechanics against your actual server rather than the workflow
-  YAML itself.
+  YAML itself — that debugging hasn't happened yet, for the reasons above.
 
 ---
 
