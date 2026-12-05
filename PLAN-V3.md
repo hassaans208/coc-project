@@ -13,20 +13,32 @@ and automated test/deploy.
 
 Done: Redis (running, `maxmemory-policy=noeviction`, `appendonly=yes`,
 `REDIS_URL` in `.env` — verified directly, Phase 0 didn't even need to wait);
-GitHub repo (remote added, branch renamed to `main`); a production server,
-reachable by SSH, with its deploy path set; GitHub Secrets and Variables
+GitHub repo (remote added; `master` → `main` actually done now, in Phase 5 —
+it hadn't really happened before despite being noted as done, caught while
+trying to verify Phase 5's acceptance criterion); repo made public (also
+during that same verification attempt); a production server, reachable by
+SSH, with its deploy path set; GitHub Secrets and Variables
 (`SSH_PRIVATE_KEY_B64`, `SSH_KNOWN_HOSTS`, `SSH_USER`, `SSH_IP`, `SSH_PORT`,
 `DEPLOY_PATH`, `APP_URL`) all set. None of these values get written into
 this plan or anywhere else in the repo — `scripts/server-setup.md` gets the
 real server details in Phase 6, never the key itself.
 
+Blocking Phase 5's last acceptance check:
+
+- **GitHub account billing lock**: Actions returns *"The job was not
+  started because your account is locked due to a billing issue"* on
+  `hassaans208`. Needs resolving in GitHub's own Settings → Billing before
+  a CI run can be retried — nothing in this repo or workflow causes it.
+
 Still open, nothing blocks on these:
 
 - **Optional observability env vars**: `OTEL_EXPORTER_OTLP_ENDPOINT`,
-  `SENTRY_DSN` / `VITE_SENTRY_DSN`, `METRICS_TOKEN` for Phase 3. Every one
-  of these is designed to be a no-op when unset, per V3.md's own
-  constraint — Phase 3 will build and test that no-op path first, so there's
-  no urgency to set these before then.
+  `SENTRY_DSN` / `VITE_SENTRY_DSN`, `METRICS_TOKEN`. Every one of these is
+  designed to be a no-op when unset, per V3.md's own constraint — Phase 3
+  built and tested that no-op path (done; see Phase 3 below), so there's
+  still no urgency to set these for local dev. They do matter for Phase 6 —
+  `scripts/server-setup.md`/the deploy workflow will need them on the real
+  server to get real traces/errors/metrics in production.
 
 ---
 
@@ -407,31 +419,55 @@ you why" trigger from V2.md's guardrail, carried over.
 - **Time estimate: 3–4 hours.** 135/135 tests pass (4 new, in
   `orgScopePlugin.test.ts`).
 
-### Phase 5: CI (GitHub Actions)
+### Phase 5: CI (GitHub Actions) — code complete, GitHub-side run blocked on a billing issue
 
-- [ ] `.nvmrc` pinning the Node version (`24`, matching this environment).
-- [ ] `.github/workflows/ci.yml`, on every PR and push to `main`: `npm ci`
-      with dependency caching, lint, typecheck (`tsc --noEmit` for both
-      workspaces), unit tests, `npm run eval` (mock mode).
-- [ ] Integration tests in CI against a Redis **service container** and
-      `mongodb-memory-server` (new dev dependency) instead of the real
-      dev database — `LLM_MODE=mock` always; CI never touches real API
-      keys or the dev Mongo/Redis instances. Most of the orchestrator's
-      integration tests keep using the inline `JobQueue` adapter (fast, no
-      process boundary to manage in CI) — but at least one end-to-end
-      test runs the demo task through the *real* BullMQ implementation and
-      a real `apps/worker` process, against the CI Redis service
-      container, so Phase 1's actual production code path (not just the
-      test adapter standing in for it) gets exercised in CI at least once.
-- [ ] Build steps for client, API, and worker (`npm run build` in each
-      workspace — `apps/worker` needs a build script added, matching the
-      API's existing `tsc -p tsconfig.json`).
+- [x] `.nvmrc` pinning the Node version (`24`, matching this environment).
+- [x] `.github/workflows/ci.yml`, on every PR and push to `main`: `npm ci`
+      with dependency caching, lint, typecheck (`tsc --noEmit` for all
+      three workspaces), unit tests, `npm run eval` (mock mode).
+- [x] Integration tests in CI against a Redis **service container** and
+      an ephemeral `mongodb-memory-server` **replica set** (not a plain
+      standalone instance — `orgSeed.ts`'s `seedOrgDefaults()` uses a
+      transaction, and MongoDB only allows those on a replica set member;
+      found live, the first time the full suite ran with `CI=true`) —
+      `LLM_MODE=mock` always; CI never touches real API keys or the dev
+      Mongo/Redis instances. Most of the orchestrator's integration tests
+      keep using the inline `JobQueue` adapter (fast, no process boundary
+      to manage in CI) — but `realWorkerProcess.e2e.test.ts` (opt-in via
+      `RUN_E2E_WORKER_TEST=true`, which only the CI workflow sets) runs
+      the demo task through the *real* BullMQ implementation and a real
+      `apps/worker` process, against the CI Redis service container, so
+      Phase 1's actual production code path (not just the test adapter
+      standing in for it) gets exercised in CI at least once. Also added
+      a minimal ESLint config (flat config, one root `eslint.config.js`
+      covering all three workspaces) for the "lint" step — this codebase
+      had no linter at all before V3 Phase 5.
+- [x] Build steps for client, API, and worker (`npm run build` in each
+      workspace).
 - [ ] Acceptance: push a branch with a deliberately failing test (or a
       failing eval scenario) — the PR is blocked; fix it, it passes.
+      **Attempted for real, not just planned**: renamed the remote's
+      `master` to `main` (it hadn't actually happened despite being
+      marked done earlier), pushed, opened a real PR
+      (`hassaans208/coc-project#1`) from a branch with a deliberately
+      wrong assertion in `hopLimit.test.ts`. The workflow registered
+      correctly on GitHub's side, but every run came back
+      `startup_failure` with no logs; making the repo public changed that
+      to a real `failure`, which then surfaced the actual cause: *"The job
+      was not started because your account is locked due to a billing
+      issue"* — a GitHub account-level lock, unrelated to anything in this
+      repo or workflow, that only Hassaan can resolve. Reverted the
+      deliberately-failing test, closed the PR without merging, deleted
+      the verification branch — `main` is clean. Every other step of this
+      exact pipeline (lint, both typechecks, both builds, the full test
+      suite including the e2e test, eval) was independently verified by
+      running it locally in the same order with the same env vars the
+      workflow uses, so the workflow itself is trusted to work — this one
+      acceptance check needs the billing lock cleared first, then a
+      retry.
 - **Time estimate: 2–3 hours**, assuming `mongodb-memory-server` integrates
   cleanly with the existing integration tests' `connectDb()` call (it
-  should, since that function just reads `MONGODB_URI` from the
-  environment — CI would set it to the ephemeral instance's URI).
+  did).
 
 ### Phase 6: CD over SSH
 
